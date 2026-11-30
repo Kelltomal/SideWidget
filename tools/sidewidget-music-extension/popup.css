@@ -1,0 +1,98 @@
+@font-face {
+  font-family: Medeo;
+  src: url("MedeoSansVariable.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: dark;
+  --background: #181a1c;
+  --surface: #24292d;
+  --field: #22272b;
+  --text: #f2f4f5;
+  --muted: #a9b1ba;
+  --accent: #b6c3d0;
+  --on-accent: #16191b;
+  --button: #2c3339;
+  --button-hover: #3a4249;
+  --line: #30373d;
+  --error: #ffc8c1;
+  font: 14px/1.45 Medeo, "Segoe UI", sans-serif;
+  background: var(--background);
+  color: var(--text);
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --background: #f1f3f5;
+    --surface: #fff;
+    --field: #fff;
+    --text: #20262c;
+    --muted: #53616e;
+    --accent: #40596e;
+    --on-accent: #fff;
+    --button: #e1e7ec;
+    --button-hover: #d3dde6;
+    --line: #d4dce3;
+    --error: #9a2e25;
+  }
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; width: 350px; max-width: 100%; }
+main { display: grid; gap: 16px; padding: 18px; }
+header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+h1, h2, p { margin: 0; overflow-wrap: anywhere; }
+h1 { font-size: 15px; font-weight: 650; }
+h2 { font-size: 18px; line-height: 1.3; font-weight: 650; }
+.connection { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); }
+.connection i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.connection[data-playing="true"] { color: var(--accent); }
+.symbols { position: absolute; width: 0; height: 0; }
+
+.track { display: grid; grid-template-columns: 104px minmax(0, 1fr); align-items: center; gap: 14px; }
+.artwork { position: relative; display: grid; width: 104px; aspect-ratio: 1; place-items: center; overflow: hidden; border-radius: 12px; background: var(--surface); color: var(--muted); }
+.artwork img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.artwork svg { width: 32px; height: 32px; }
+.track-text { display: grid; gap: 5px; }
+.track-text p { color: var(--muted); }
+
+.progress { display: grid; }
+.time { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; }
+input, button { font: inherit; color: inherit; }
+input[type="range"] { width: 100%; min-width: 0; height: 26px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+input:disabled, button:disabled { opacity: 0.45; cursor: default; }
+button {
+  display: inline-grid;
+  place-items: center;
+  min-height: 40px;
+  min-width: 40px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--button);
+  cursor: pointer;
+}
+button:hover:not(:disabled) { background: var(--button-hover); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+button svg, .artwork svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+button svg { width: 21px; height: 21px; }
+.transport { display: flex; justify-content: center; align-items: center; gap: 12px; }
+.transport .play { min-width: 56px; min-height: 56px; background: var(--accent); color: var(--on-accent); }
+.transport .play:hover:not(:disabled) { background: var(--accent); filter: brightness(1.12); }
+.play svg { width: 26px; height: 26px; }
+.volume { display: grid; grid-template-columns: auto minmax(0, 1fr) 40px; align-items: center; gap: 10px; }
+.volume output { text-align: right; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+details { border-top: 1px solid var(--line); padding-top: 8px; }
+summary { color: var(--muted); cursor: pointer; min-height: 28px; align-content: center; }
+form { display: grid; gap: 6px; margin-top: 8px; }
+form label { color: var(--muted); font-size: 12px; }
+.link-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+input[type="url"] { min-width: 0; min-height: 40px; border: 1px solid var(--line); border-radius: 10px; padding: 0 10px; background: var(--field); }
+#feedback { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+#feedback[data-error="true"] { color: var(--error); }
