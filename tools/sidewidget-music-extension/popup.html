@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Плеер SideWidget</title>
+  <link rel="stylesheet" href="popup.css">
+  <script type="module" src="popup.mjs"></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="note" viewBox="0 0 24 24"><path d="M9 18V5l11-2v13M9 5v4l11-2M9 18c0 3-6 3-6 0s6-3 6 0Zm11-2c0 3-6 3-6 0s6-3 6 0Z"/></symbol>
+    <symbol id="previous" viewBox="0 0 24 24"><path d="M5 5v14m14-14L8 12l11 7Z"/></symbol>
+    <symbol id="next" viewBox="0 0 24 24"><path d="M19 5v14M5 5l11 7-11 7Z"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="m9 5 11 7-11 7Z"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+    <symbol id="sound" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3Zm13-2a7 7 0 0 1 0 10"/></symbol>
+    <symbol id="muted" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3Zm13 0 6 6m0-6-6 6"/></symbol>
+  </svg>
+  <main>
+    <header>
+      <h1>Яндекс Музыка</h1>
+      <span class="connection" id="connection"><i aria-hidden="true"></i><span id="connection-text">Загрузка…</span></span>
+    </header>
+    <section class="track" aria-label="Текущий трек">
+      <div class="artwork" id="artwork">
+        <svg aria-hidden="true"><use href="#note"/></svg>
+      </div>
+      <div class="track-text">
+        <h2 id="title">Подключаемся к плееру</h2>
+        <p id="artist" hidden></p>
+      </div>
+    </section>
+    <div class="progress">
+      <input id="seek" type="range" min="0" max="1" value="0" step="1" aria-label="Позиция трека" disabled>
+      <div class="time" aria-hidden="true"><span id="elapsed">—</span><span id="duration">—</span></div>
+    </div>
+    <div class="transport" role="group" aria-label="Управление воспроизведением">
+      <button id="previous-button" type="button" aria-label="Предыдущий трек" title="Предыдущий трек" disabled><svg aria-hidden="true"><use href="#previous"/></svg></button>
+      <button id="play-button" class="play" type="button" aria-label="Воспроизвести" title="Воспроизвести" disabled><svg aria-hidden="true"><use id="play-icon" href="#play"/></svg></button>
+      <button id="next-button" type="button" aria-label="Следующий трек" title="Следующий трек" disabled><svg aria-hidden="true"><use href="#next"/></svg></button>
+    </div>
+    <section class="volume" aria-label="Громкость музыки">
+      <button id="mute-button" type="button" aria-label="Выключить звук" title="Выключить звук" disabled><svg aria-hidden="true"><use id="sound-icon" href="#sound"/></svg></button>
+      <input id="volume" type="range" min="0" max="100" value="0" step="1" aria-label="Громкость музыки" disabled>
+      <output id="volume-value" for="volume" aria-hidden="true">—</output>
+    </section>
+    <details id="link-panel">
+      <summary>Включить по ссылке</summary>
+      <form id="link-form">
+        <label for="track-url">Ссылка на трек</label>
+        <div class="link-field">
+          <input id="track-url" name="track" type="url" autocomplete="off" spellcheck="false" maxlength="1024" required>
+          <button id="send-track" type="submit">Включить</button>
+        </div>
+      </form>
+    </details>
+    <p id="feedback" role="status" hidden></p>
+  </main>
+</body>
+</html>
