@@ -22,6 +22,48 @@ public sealed partial class AudioService : IDisposable
 
     public object Get() { lock (gate) { ObjectDisposedException.ThrowIf(disposed, this); return Snapshot(); } }
 
+    internal object RemoteOutput(string id, double limit, double? volume = null, bool? muted = null, Func<bool>? allowed = null)
+    {
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            var enumerator = CreateEnumerator();
+            IMMDevice? device = null;
+            try
+            {
+                Check(enumerator.GetDevice(id, out device));
+                Check(device.GetState(out var state));
+                if (state != 1) throw new InvalidOperationException("Выбранная колонка недоступна.");
+                var available = false;
+                float? level = null;
+                bool? isMuted = null;
+                WithEndpoint(device, endpoint =>
+                {
+                    if (allowed is not null && !allowed()) throw new InvalidOperationException("Доступ к пульту отозван или пульт выключен.");
+                    var context = Guid.Empty;
+                    if (volume is { } value) Check(endpoint.SetMasterVolumeLevelScalar((float)Math.Min(value, limit), ref context));
+                    if (muted is { } disable)
+                    {
+                        if (!disable)
+                        {
+                            Check(endpoint.GetMasterVolumeLevelScalar(out var current));
+                            if (current > limit) Check(endpoint.SetMasterVolumeLevelScalar((float)limit, ref context));
+                        }
+                        Check(endpoint.SetMute(disable, ref context));
+                    }
+                    Check(endpoint.GetMasterVolumeLevelScalar(out var result));
+                    Check(endpoint.GetMute(out var mute));
+                    level = result; isMuted = mute; available = true;
+                });
+                return new { available, volume = level, muted = isMuted, outputName = DeviceName(device, id), volumeLimit = limit };
+            }
+            catch (COMException) when (allowed is null) { return new { available = false, volume = (float?)null, muted = (bool?)null, volumeLimit = limit }; }
+            catch (InvalidOperationException) when (allowed is null) { return new { available = false, volume = (float?)null, muted = (bool?)null, volumeLimit = limit }; }
+            catch (COMException) { throw new InvalidOperationException("Выбранная колонка недоступна."); }
+            finally { Release(device); Release(enumerator); }
+        }
+    }
+
     public object Set(double? volume, bool? muted, bool? microphoneMuted, string? sessionId)
     {
         if (volume is { } level && (!double.IsFinite(level) || level < 0 || level > 1)) throw new ArgumentOutOfRangeException(nameof(volume));

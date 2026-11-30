@@ -17,6 +17,31 @@ public static class GitHubUpdateChecks
         }
 
         var current = new Version(0, 2, 0, 0);
+        object ExtensionRelease(string tag, string asset, bool draft = false, bool prerelease = false) => new
+        {
+            tag_name = tag, draft, prerelease, assets = new[] { new { name = asset, state = "uploaded", size = 1024, browser_download_url = "https://example.invalid/x.zip" } }
+        };
+        using (var extensionClient = new HttpClient(new Handler((request, _) =>
+        {
+            Check(request.RequestUri?.AbsoluteUri == "https://api.github.com/repos/Kelltomal/SideWidget/releases?per_page=30&page=1",
+                "extension uses the versioned release list");
+            string Zip(string version) => $"SideWidget-Music-Extension-{version}.zip";
+            return Task.FromResult(Json(JsonSerializer.Serialize(new[]
+            {
+                ExtensionRelease("v9.0.0", Zip("9.0.0")),
+                ExtensionRelease("music-extension-v8.0.0", Zip("8.0.0"), prerelease: true),
+                ExtensionRelease("music-extension-v7.0.0", Zip("7.0.0"), draft: true),
+                ExtensionRelease("music-extension-v6.0.0", "incorrect-asset.zip"),
+                ExtensionRelease("music-extension-v1.2.0", Zip("1.2.0")),
+                ExtensionRelease("music-extension-v1.10.0", Zip("1.10.0"))
+            })));
+        })))
+        {
+            var extension = await new GitHubUpdates(extensionClient).GetMusicExtensionAsync();
+            Check(extension?.DownloadUrl.AbsoluteUri ==
+                "https://github.com/Kelltomal/SideWidget/releases/download/music-extension-v1.10.0/SideWidget-Music-Extension-1.10.0.zip",
+                "latest published extension is selected by its own version and official ZIP path");
+        }
         using var client = new HttpClient(new Handler((request, _) =>
         {
             Check(request.Method == HttpMethod.Get && request.RequestUri?.AbsoluteUri ==

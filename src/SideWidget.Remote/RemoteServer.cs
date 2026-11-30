@@ -12,10 +12,10 @@ using Microsoft.Extensions.Logging;
 namespace SideWidget.Remote;
 
 public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, RemoteConfiguration config,
-    X509Certificate2 certificate, byte[] rootCertificate, string webDirectory,
+    X509Certificate2 certificate, byte[]? rootCertificate, string webDirectory,
     Func<Task<object>> snapshot, Func<RemoteCommand, Task> command) : IAsyncDisposable
 {
-    WebApplication? app;
+    volatile WebApplication? app;
     readonly SemaphoreSlim parallel = new(8, 8);
     readonly object rateGate = new();
     readonly Dictionary<string, (DateTimeOffset Start, int Count)> rates = new();
@@ -55,7 +55,8 @@ public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, Rem
         response.Headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()";
         response.Headers.ContentSecurityPolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
         var port = request.IsHttps ? config.Port : config.SetupPort;
-        if (!string.Equals(request.Host.Value, $"{adapter.Address}:{port}", StringComparison.Ordinal) ||
+        var host = request.IsHttps ? config.Room?.DnsName ?? adapter.Address.ToString() : adapter.Address.ToString();
+        if (!string.Equals(request.Host.Host, host, StringComparison.OrdinalIgnoreCase) || (request.Host.Port ?? (request.IsHttps ? 443 : 80)) != port ||
             context.Connection.RemoteIpAddress is not { } ip || !RemoteNetwork.SameSubnet(ip, adapter))
         { response.StatusCode = 403; return; }
         if (!TakeRate(ip.ToString()) || !await parallel.WaitAsync(0)) { response.StatusCode = 429; return; }
@@ -64,27 +65,31 @@ public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, Rem
             var path = request.Path.Value ?? "/";
             if (request.Method == "GET" && path == "/remote/root.crt")
             {
+                if (rootCertificate is null) { response.StatusCode = 404; return; }
                 response.ContentType = "application/x-x509-ca-cert";
                 response.Headers.ContentDisposition = "attachment; filename=SideWidget-Root.crt";
                 await response.Body.WriteAsync(rootCertificate, context.RequestAborted); return;
             }
             if (request.Method == "GET" && path == "/remote/config")
             {
-                await response.WriteAsJsonAsync(new { lanAccess = config.LanAccess, setupUrl = $"http://{adapter.Address}:{config.SetupPort}/", secureUrl = $"https://{adapter.Address}:{config.Port}/", fingerprint = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(rootCertificate)) }, context.RequestAborted); return;
+                await response.WriteAsJsonAsync(new { lanAccess = config.LanAccess && config.Room is null, setupUrl = $"http://{adapter.Address}:{config.SetupPort}/", secureUrl = config.SecureOrigin(adapter.Address) + "/",
+                    fingerprint = rootCertificate is null ? null : Convert.ToHexString(SHA256.HashData(rootCertificate)), room = config.Room?.Name }, context.RequestAborted); return;
             }
             if (path.StartsWith("/api/", StringComparison.Ordinal))
             {
-                var lan = !request.IsHttps && config.LanAccess;
+                var lan = !request.IsHttps && config.LanAccess && config.Room is null;
                 if (!request.IsHttps && !lan) { response.StatusCode = 403; return; }
                 var origin = request.Headers.Origin.ToString();
-                if ((request.Method != "GET" || origin.Length > 0) && origin != $"{request.Scheme}://{adapter.Address}:{port}")
+                if ((request.Method != "GET" || origin.Length > 0) && origin != (lan ? $"http://{adapter.Address}:{port}" : config.SecureOrigin(adapter.Address)))
                 { response.StatusCode = 403; return; }
                 if (request.Method == "POST" && !request.HasJsonContentType()) { response.StatusCode = 415; return; }
                 if (lan && path is not ("/api/state" or "/api/command")) { response.StatusCode = 403; return; }
                 if (path == "/api/pair/start" && request.Method == "POST")
                 {
                     var data = await Body(context, "invite", "name");
-                    await response.WriteAsJsonAsync(access.BeginPair(Text(data, "invite", 64), Text(data, "name", 60)), context.RequestAborted); return;
+                    var invitation = data.TryGetProperty("invite", out var field) && field.ValueKind == JsonValueKind.String && field.GetString() == ""
+                        ? "" : Text(data, "invite", 64);
+                    await response.WriteAsJsonAsync(access.BeginPair(invitation, Text(data, "name", 60), config.Room is not null), context.RequestAborted); return;
                 }
                 if (path == "/api/pair/poll" && request.Method == "POST")
                 {
@@ -92,15 +97,30 @@ public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, Rem
                     await response.WriteAsJsonAsync(access.PollPair(Text(data, "id", 32), Text(data, "secret", 64)), context.RequestAborted); return;
                 }
                 var token = request.Headers["X-SideWidget-Key"].ToString();
-                var device = lan ? "lan:" + ip : access.Authorize(token);
+                var device = lan ? "lan:" + ip : access.Authorize(token, config.Room is not null);
                 if (device is null) { response.StatusCode = 401; return; }
                 if (path == "/api/state" && request.Method == "GET")
-                { await response.WriteAsJsonAsync(WithoutKnownArtwork(await snapshot(), request.Headers["X-SideWidget-Artwork"].ToString()), context.RequestAborted); return; }
+                {
+                    var state = WithoutKnownArtwork(await snapshot(), request.Headers["X-SideWidget-Artwork"].ToString()) as JsonObject;
+                    if (state is not null && config.Room is not null)
+                        state["permissions"] = JsonSerializer.SerializeToNode(access.Permissions(device), new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                    await response.WriteAsJsonAsync(state, context.RequestAborted); return;
+                }
                 if (path == "/api/command" && request.Method == "POST")
                 {
-                    var data = await Body(context, "requestId", "command", "id", "positionSeconds", "volume", "muted");
-                    if (!lan && access.Authorize(token) != device) { response.StatusCode = 401; return; }
-                    var parsed = ParseCommand(data) with { StillAuthorized = () => Running && (lan ? config.LanAccess : access.Authorize(token) == device) };
+                    var data = await Body(context, "requestId", "command", "id", "positionSeconds", "volume", "muted", "trackUrl");
+                    if (!lan && access.Authorize(token, config.Room is not null) != device) { response.StatusCode = 401; return; }
+                    var parsed = ParseCommand(data);
+                    var action = parsed.Command;
+                    bool MayControl() => Running && (lan || access.Authorize(token, config.Room is not null) == device) &&
+                        (config.Room is null ? action != "track" : access.Permissions(device)?.Allows(action) == true);
+                    if (!MayControl())
+                    {
+                        response.StatusCode = 403;
+                        await response.WriteAsJsonAsync(new { message = "Для этой команды требуется разрешение владельца." }, context.RequestAborted);
+                        return;
+                    }
+                    parsed = parsed with { StillAuthorized = MayControl };
                     lock (commandGate)
                     {
                         foreach (var expiredKey in requests.Where(p => p.Value < DateTimeOffset.UtcNow.AddMinutes(-5)).Select(p => p.Key).ToArray()) requests.Remove(expiredKey);
@@ -196,6 +216,7 @@ public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, Rem
             "seek" => ["requestId", "command", "id", "positionSeconds"],
             "volume" => ["requestId", "command", "volume"],
             "mute" => ["requestId", "command", "muted"],
+            "track" => ["requestId", "command", "trackUrl"],
             _ => throw new RemoteFault("Действие не разрешено.")
         };
         if (data.EnumerateObject().Count() != fields.Length || data.EnumerateObject().Any(p => !fields.Contains(p.Name))) throw new RemoteFault("Поля не соответствуют команде.");
@@ -208,7 +229,8 @@ public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, Rem
             return number;
         }
         return new(requestId, action, id, Number("positionSeconds", TimeSpan.MaxValue.TotalSeconds / 2), Number("volume", 1),
-            fields.Contains("muted") ? data.GetProperty("muted").GetBoolean() : null);
+            fields.Contains("muted") ? data.GetProperty("muted").GetBoolean() : null,
+            action == "track" ? YandexTrack.Normalize(Text(data, "trackUrl", 1024)) : null);
     }
 
     public async ValueTask DisposeAsync()

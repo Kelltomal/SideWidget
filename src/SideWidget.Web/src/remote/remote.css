@@ -6,3 +6,6 @@
 @media(hover:hover) and (pointer:fine){button:hover:not(:disabled),a.remote-button:hover{filter:brightness(1.12)}}
 @media(min-width:700px){.remote-shell{max-width:540px}.remote-art{width:300px}.remote-main{padding-top:24px}}
 @media(max-height:730px){.remote-art{width:min(100%,230px)}.remote-main{gap:16px}.remote-header{min-height:64px}.remote-controls{margin-bottom:0}}
+.remote-track-form{display:grid;gap:12px}
+.remote-track-form label{display:grid;gap:8px;min-width:0}
+.remote-track-form input{width:100%;min-width:0;min-height:48px;padding:10px 12px;font:inherit;color:inherit;background:transparent;border:1px solid currentColor;border-radius:10px}

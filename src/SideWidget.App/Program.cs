@@ -13,6 +13,7 @@ internal static class Program
     [STAThread]
     static void Main(string[] args)
     {
+        if(YandexMusicBridge.TryRun(args))return;
         if(PortableVerification.TryRun(args))return;
         if(PhoneNetworkSetup.TryRun(args,out var networkExitCode)){Environment.ExitCode=networkExitCode;return;}
         const string desktopMutex = "Local\\SideWidget.Desktop";

@@ -1,7 +1,7 @@
 import {t} from '../i18n';
 import type {MediaState} from '../types';
 
-export type RemoteState={media:MediaState;audio:{available:boolean;volume:number|null;muted:boolean|null}};
+export type RemoteState={media:MediaState;permissions?:{playback:boolean;volume:boolean;tracks:boolean};audio:{available:boolean;volume:number|null;muted:boolean|null;outputName?:string;volumeLimit?:number}};
 export class RemoteError extends Error {constructor(message:string,public status=0){super(message);}}
 export class RemoteClient {
  private artwork=new Map<string,string>();
@@ -10,7 +10,7 @@ export class RemoteClient {
  remember(key:string){this.key=key;try{localStorage.setItem('sidewidget.remote.key',key);return true;}catch{return false;}}
  forget(){this.key='';try{localStorage.removeItem('sidewidget.remote.key');}catch{}}
  async request<T>(path:string,body?:object):Promise<T>{
-  const abort=new AbortController();const timer=setTimeout(()=>abort.abort(),10000);
+  const abort=new AbortController();const timer=setTimeout(()=>abort.abort(),body&&'trackUrl'in body?20000:10000);
   try{
    const response=await fetch(path,{method:body?'POST':'GET',headers:{'X-SideWidget-Key':this.key,...path==='/api/state'?{'X-SideWidget-Artwork':[...this.artwork.keys()].join(',')}:{},...body?{'Content-Type':'application/json'}:{}},body:body?JSON.stringify(body):undefined,signal:abort.signal,cache:'no-store',credentials:'omit',redirect:'error'});
    if(response.status===401){this.forget();throw new RemoteError(t("Доступ отозван. Подключите телефон заново через QR на ПК."),401);}

@@ -61,10 +61,12 @@ public static class Protocol
             "app.share" or "startup.get" or "updates.check" or "updates.defer"=>[],"startup.set"=>["enabled"],
             "updates.github.status" or "updates.github.connect" or "updates.github.cancel" or "updates.github.disconnect"=>[],
             "updates.skip" or "updates.install"=>["version"],
-            "remote.get" or "remote.invite"=>[],
+            "remote.get" or "remote.invite" or "remote.discovery" or "remote.extension.download"=>[],
+            "remote.open"=>["url"],
+            "remote.room"=>["enabled","name","sourceId","outputId","volumeLimit","dnsName","certificateThumbprint"],
             "remote.configure"=>["enabled","adapterId","port","setupPort","startup"],
             "remote.setup"=>["adapterId","port","setupPort","startup"],
-            "remote.decide"=>["id","approved"],"remote.revoke"=>["id"],
+            "remote.decide"=>["id","approved","playback","volume","tracks"],"remote.revoke"=>["id"],
             "settings.save"=>["width","height","hideDelay","openDelay","hotkey","monitor","position","largeMode","order","disabled","theme","visualizer","displayIds","pinnedTools","displayPositions","language","clockFontSize","compactStripHeight","codexShortcut","showCodexLimits"],
             _=>throw new CommandFault("unknown_action","Действие не поддерживается")};
         if(c.Params.EnumerateObject().Any(p=>!keys.Contains(p.Name)))throw new CommandFault("schema","Неизвестный параметр");

@@ -25,6 +25,7 @@ sealed class DesktopState : IDisposable
     public PhoneRemoteService? PhoneRemote {get;set;}
     public string? PhoneRemoteError {get;set;}
     public bool PhoneRemoteInitialized {get;set;}
+    public YandexMusicBridge YandexMusic {get;}=new();
     public DesktopState(string directory)
     {
         Personal=new(directory);Launcher=new(Personal);Timer=new(Personal.Store);
@@ -42,5 +43,5 @@ sealed class DesktopState : IDisposable
         GitHub=new(vault);
         Spectrum.SetEnabled((Personal.Settings.Visualizer??new()).Enabled);
     }
-    public void Dispose(){Websites.Dispose();Codex.Dispose();PhoneRemote?.Dispose();Spectrum.Dispose();Audio.Dispose();Media.Dispose();Online.Dispose();}
+    public void Dispose(){Websites.Dispose();Codex.Dispose();PhoneRemote?.Dispose();YandexMusic.Dispose();Spectrum.Dispose();Audio.Dispose();Media.Dispose();Online.Dispose();}
 }

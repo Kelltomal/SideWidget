@@ -34,3 +34,25 @@ it('shows permanent QR immediately when settings reopen for running remote',asyn
  expect(vi.mocked(invoke).mock.calls.some(([action])=>action==='remote.invite'||action==='remote.setup')).toBe(false);
  expect(screen.queryByText('Новый QR подключения')).toBeNull();
 });
+it('can request the extension ZIP before the music remote is enabled',async()=>{
+ vi.mocked(invoke).mockImplementation(async action=>{
+  if(action==='remote.get')return info as never;
+  throw new Error('Расширение ещё не опубликовано на GitHub.');
+ });
+ await show();
+ await act(async()=>fireEvent.click(screen.getByRole('button',{name:'Скачать расширение для Яндекс Музыки'})));
+ expect(invoke).toHaveBeenCalledWith('remote.extension.download');
+ expect(screen.getByRole('alert').textContent).toContain('Расширение ещё не опубликовано на GitHub.');
+});
+
+it('offers installation and update instructions before the music remote is enabled',async()=>{
+ vi.mocked(invoke).mockResolvedValue(info);
+ await show();
+ const heading=screen.getByText('Как установить расширение');
+ fireEvent.click(heading);
+ expect(heading.closest('details')?.open).toBe(true);
+ expect(screen.getByText(/edge:\/\/extensions.*chrome:\/\/extensions/)).toBeTruthy();
+ expect(screen.getByText(/нажмите «Перезагрузить» на карточке/)).toBeTruthy();
+ expect(screen.getByText(/Register-NativeHost\.ps1/)).toBeTruthy();
+ expect(invoke).not.toHaveBeenCalledWith('remote.extension.download');
+});

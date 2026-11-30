@@ -35,7 +35,8 @@ if (actualCandidates.FirstOrDefault() is { } actual)
 var directory = Path.Combine(Path.GetTempPath(), "SideWidget.Remote.Tests", Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(directory);
 var staleDirectory = Path.Combine(directory, "stale-setup");
-using (var service = new SideWidget.App.PhoneRemoteService(staleDirectory, () => Task.FromResult<object>(new { }), _ => Task.CompletedTask))
+using (var service = new SideWidget.App.PhoneRemoteService(staleDirectory, _ => Task.FromResult<object>(new { }), (_, _) => Task.CompletedTask,
+    (_, _, _) => throw new InvalidOperationException("Stale settings must not advertise."), _ => Task.FromResult<object>(Array.Empty<object>())))
 {
     var serviceType = service.GetType();
     serviceType.GetField("networkGeneration", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(service, 2L);
@@ -174,6 +175,61 @@ await using var lockedServer = new RemoteServer(httpAccess, adapter, config with
     () => Task.FromResult<object>(new { }), _ => Task.CompletedTask);
 await lockedServer.StartAsync();
 Check((await plain.GetAsync($"http://127.0.0.1:{httpPort}/api/state")).StatusCode == HttpStatusCode.Forbidden, "advanced paired-only config keeps HTTP closed");
+await lockedServer.DisposeAsync();
+var roomAccess = new RemoteAccess(Path.Combine(directory, "room-devices.json"));
+Reject(() => roomAccess.BeginPair("", "Without room"), "direct pairing requires an open room");
+var roomCommands = new List<RemoteCommand>();
+await using var roomServer = new RemoteServer(roomAccess, adapter,
+    config with { Room = new(Guid.NewGuid(), "Office", "live-session", "speaker", .65) },
+    leaf, root.RawData, web, () => Task.FromResult<object>(new { media = new { sessions = Array.Empty<object>() } }),
+    request => { roomCommands.Add(request); return Task.CompletedTask; });
+await roomServer.StartAsync();
+Check((await plain.GetAsync($"http://127.0.0.1:{httpPort}/api/state")).StatusCode == HttpStatusCode.Forbidden,
+    "music room requires pairing even when the previous home remote allowed HTTP");
+client.DefaultRequestHeaders.Remove("X-SideWidget-Key");
+var roomStart = await client.PostAsJsonAsync("/api/pair/start", new { invite = "", name = "Office desktop" });
+Check(roomStart.IsSuccessStatusCode, "room accepts explicit access request by direct HTTPS link");
+var roomPair = (await roomStart.Content.ReadFromJsonAsync<PairStarted>())!;
+Check(roomAccess.PollPair(roomPair.Id, roomPair.Secret).Status == "pending", "room requires owner approval");
+roomAccess.Decide(roomPair.Id, true, new RemotePermissions(false, true, true));
+var roomKey = roomAccess.PollPair(roomPair.Id, roomPair.Secret);
+Check(roomAccess.Authorize(roomKey.Token!, room: false) is null, "office key cannot control the closed room via home mode");
+client.DefaultRequestHeaders.Add("X-SideWidget-Key", roomKey.Token);
+var roomState = await client.GetFromJsonAsync<JsonElement>("/api/state");
+Check(!roomState.GetProperty("permissions").GetProperty("playback").GetBoolean(), "client receives approved capabilities");
+Check((await client.PostAsJsonAsync("/api/command", command)).StatusCode == HttpStatusCode.Forbidden, "playback requires its own permission");
+Check((await client.PostAsJsonAsync("/api/command", new { requestId = Guid.NewGuid(), command = "volume", volume = .4 })).IsSuccessStatusCode,
+    "approved volume dispatches");
+Check((await client.PostAsJsonAsync("/api/command", new { requestId = Guid.NewGuid(), command = "track", trackUrl = "https://music.yandex.ru/album/1/track/2?utm=chat" })).IsSuccessStatusCode &&
+    roomCommands.Last().TrackUrl == "https://music.yandex.ru/album/1/track/2", "track command sends canonical URL");
+Check((await client.PostAsJsonAsync("/api/command", new { requestId = Guid.NewGuid(), command = "track", trackUrl = "https://music.yandex.ru.evil.test/track/2" })).StatusCode == HttpStatusCode.BadRequest &&
+    roomCommands.Count == 2, "arbitrary URLs never dispatch");
+await roomServer.DisposeAsync();
+var officeRoom = new MusicRoom(Guid.NewGuid(), "Office", "live-session", "speaker", .65, "music.office.test", leaf.Thumbprint);
+Reject(() => (officeRoom with { CertificateThumbprint = null }).Validate(), "office DNS cannot be enabled without a certificate");
+await using var officeServer = new RemoteServer(roomAccess, adapter, config with { Room = officeRoom },
+    leaf, null, web, () => Task.FromResult<object>(new { }), _ => Task.CompletedTask);
+await officeServer.StartAsync();
+Check((await client.GetAsync("/")).StatusCode == HttpStatusCode.Forbidden, "IP alias not accepted when corporate DNS is configured");
+using var officeClient = new HttpClient(new SocketsHttpHandler
+{
+    UseProxy = false,
+    SslOptions = new() { RemoteCertificateValidationCallback = (_, presented, _, _) =>
+        presented is not null && presented.GetCertHashString() == leaf.Thumbprint },
+    ConnectCallback = async (_, cancellation) =>
+    {
+        var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        try { await socket.ConnectAsync(IPAddress.Loopback, tlsPort, cancellation); return new NetworkStream(socket, ownsSocket: true); }
+        catch { socket.Dispose(); throw; }
+    }
+}) { BaseAddress = new Uri($"https://{officeRoom.DnsName}:{tlsPort}/") };
+var officeBootstrap = await officeClient.GetFromJsonAsync<JsonElement>("/remote/config");
+Check(officeBootstrap.GetProperty("secureUrl").GetString() == officeClient.BaseAddress.AbsoluteUri &&
+    officeBootstrap.GetProperty("fingerprint").ValueKind == JsonValueKind.Null, "corporate bootstrap uses DNS and existing browser trust");
+officeClient.DefaultRequestHeaders.Add("Origin", officeClient.BaseAddress.GetLeftPart(UriPartial.Authority));
+Check((await officeClient.PostAsJsonAsync("/api/pair/start", new { invite = "", name = "Office desktop DNS" })).IsSuccessStatusCode,
+    "trusted DNS origin can request access");
+Check((await officeClient.GetAsync("/remote/root.crt")).StatusCode == HttpStatusCode.NotFound, "corporate CA not offered as SideWidget root");
 Console.WriteLine($"PASS {checks} remote access/network/certificate/HTTPS checks; local synthetic media only");
 
 sealed class SlowJsonContent(string json) : HttpContent
