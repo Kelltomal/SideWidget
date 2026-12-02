@@ -10,13 +10,13 @@ const paths={play:'m9 5 11 7-11 7Z',pause:'M8 5v14M16 5v14',previous:'M5 5v14m14
 function Glyph({name,size=24}:{name:keyof typeof paths;size?:number}){return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]}/></svg>;}
 function time(seconds:number){const n=Math.max(0,Math.floor(seconds));return `${Math.floor(n/60)}:${String(n%60).padStart(2,'0')}`;}
 
-export function RemotePlayer({state,connected,busy,send,selected,onSelect}:{state?:RemoteState;connected:boolean;busy:boolean;send:(body:object)=>void;selected:string;onSelect:(id:string)=>void}){
+export function RemotePlayer({state,connected,busy,send,selected,onSelect,initialTrackUrl=''}:{state?:RemoteState;connected:boolean;busy:boolean;send:(body:object)=>void;selected:string;onSelect:(id:string)=>void;initialTrackUrl?:string}){
  const sessions=state?.media.sessions??[];
  const track=sessions.find(s=>s.id===selected);
  const disabled=!connected||busy;
  const playbackDisabled=disabled||state?.permissions?.playback===false;
  const volumeDisabled=disabled||state?.permissions?.volume===false;
- const [trackUrl,setTrackUrl]=useState('');
+ const [trackUrl,setTrackUrl]=useState(initialTrackUrl);
  const action=(command:string,positionSeconds?:number)=>{if(track)send({command,id:track.id,...positionSeconds===undefined?{}:{positionSeconds}});};
  return <>
   {(sessions.length>1||sessions.length>0&&!track)&&<label className="source-picker">{t("Проигрыватель")}<select value={track?selected:''} disabled={disabled} onChange={e=>onSelect(e.target.value)}>{!track&&<option value="" disabled>{t("Выберите доступный источник")}</option>}{sessions.map(s=><option key={s.id} value={s.id}>{s.source} — {s.title||t("Без названия")}</option>)}</select></label>}
@@ -65,7 +65,9 @@ export function PhoneRemoteApp(){
  const [state,setState]=useState<RemoteState>();const [connected,setConnected]=useState(false);const [busy,setBusy]=useState(false);
  const [error,setError]=useState('');const [commandError,setCommandError]=useState('');const [notice,setNotice]=useState('');const [selected,setSelected]=useState('');const [refresh,setRefresh]=useState(0);
  const [pair,setPair]=useState<Pair>();const [name,setName]=useState(t("Мой Android"));const [pairBusy,setPairBusy]=useState(false);
- const [invite]=useState(()=>new URLSearchParams(location.hash.slice(1)).get('invite')||'');
+ const [link]=useState(()=>new URLSearchParams(location.hash.slice(1)));
+ const invite=link.get('invite')||'';
+ const sharedTrack=link.get('track')||'';
  const [install,setInstall]=useState<InstallPrompt>();const [installed,setInstalled]=useState(()=>window.matchMedia?.('(display-mode: standalone)').matches??false);
  const revision=useRef(0);const sending=useRef(false);
  useEffect(()=>{if(secure&&location.hash)history.replaceState(null,'',location.pathname);},[secure]);
@@ -109,7 +111,7 @@ export function PhoneRemoteApp(){
  return <div className="remote-shell"><header className="remote-header"><span className="remote-brand"><Glyph name="music" size={22}/>SideWidget</span><span className="remote-connection" role="status">{ready?(connected?t("Связь с ПК"):t("Нет связи с ПК")):!secure?t("Настройка"):t("Подключение телефона")}</span></header>
   <main className="remote-main">
    {!secure&&!lan?<SetupPage config={config} error={error} retry={()=>void loadConfig()}/>:<>
-    {ready?<RemotePlayer state={state} selected={selected} onSelect={setSelected} connected={connected} busy={busy} send={body=>void send(body)}/>:<div className="remote-pair"><Glyph name="phone" size={44}/><h1>{pair?t("Подтвердите на ПК"):t("Музыка на ПК. Пульт — здесь.")}</h1>
+    {ready?<RemotePlayer initialTrackUrl={sharedTrack.length<=1024?sharedTrack:''} state={state} selected={selected} onSelect={setSelected} connected={connected} busy={busy} send={body=>void send(body)}/>:<div className="remote-pair"><Glyph name="phone" size={44}/><h1>{pair?t("Подтвердите на ПК"):t("Музыка на ПК. Пульт — здесь.")}</h1>
      {pair?<><p>{t("Сравните код и нажмите «Разрешить» в SideWidget на компьютере.")}</p><strong className="pair-code">{pair.code}</strong><p>{t("Ожидаем подтверждение…")}</p></>:config?.room?<><p>{config.room}</p><label>{t("Имя устройства")}<input autoComplete="off" maxLength={60} placeholder={t("Например, ПК Анны")} value={name===t("Мой Android")?'':name} onChange={e=>setName(e.target.value)}/></label><button className="remote-button" disabled={pairBusy||!name.trim()||name===t("Мой Android")} onClick={()=>void begin()}>{pairBusy?t("Подключаем…"):t("Запросить доступ")}</button></>:invite?<><p>{t("Телефон запомнится после первого подтверждения.")}</p><label>{t("Имя телефона")}<input autoComplete="off" maxLength={60} value={name} onChange={e=>setName(e.target.value)}/></label><button className="remote-button" disabled={pairBusy||!name.trim()} onClick={()=>void begin()}>{pairBusy?t("Подключаем…"):t("Подключить телефон")}</button></>:<><p>{t("На компьютере откройте SideWidget → Музыка → Пульт на телефоне. Отсканируйте QR для подключения.")}</p><button onClick={()=>setRefresh(v=>v+1)}>{t("Проверить подключение")}</button></>}
     </div>}
     {(commandError||error)&&<p className="remote-error" role="alert">{t(commandError||error)}</p>}{notice&&<p role="status">{notice}</p>}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { controlYandexPage, parseTrack, playTrack } from './playback.mjs';
+import { controlYandexPage, isTrackPage, parseTrack, playTrack, roomDestination } from './playback.mjs';
 import { registerTrackMenus } from './context-menu.mjs';
 
 const track = 'https://music.yandex.ru/album/123/track/456';
@@ -123,4 +123,21 @@ test('reuses the managed tab with no activation parameter', async () => {
   };
   await playTrack(browser, track, async (id, action) => { events.push([action, id]); return action !== 'playing'; });
   assert.deepEqual(events, [['playing', 3], ['pause', 3], [3, { url: track }], ['play', 3]]);
+});
+
+test('hands a track to an HTTPS room without putting the track in the server request', () => {
+  const url = new URL(roomDestination(' https://192.168.1.23:47831/ ', track + '?from=chat'));
+  assert.equal(url.origin, 'https://192.168.1.23:47831');
+  assert.equal(url.search, '');
+  assert.equal(new URLSearchParams(url.hash.slice(1)).get('track'), track);
+  assert.throws(() => roomDestination('http://192.168.1.23:47831', track), /HTTPS/);
+  assert.throws(() => roomDestination('https://user@192.168.1.23:47831', track), /HTTPS/);
+});
+
+test('accepts a canonical album redirect only for the requested track', () => {
+  const short = 'https://music.yandex.ru/track/456';
+  assert.equal(isTrackPage(track + '?from=redirect', short), true);
+  assert.equal(isTrackPage('https://music.yandex.ru/album/123/track/789', short), false);
+  assert.equal(isTrackPage('https://example.com/album/123/track/456', short), false);
+  assert.equal(isTrackPage('https://music.yandex.ru/album/123', short), false);
 });

@@ -19,7 +19,7 @@ public sealed class MediaService : IDisposable
         finally { gate.Release(); }
     }
 
-    public async Task<object> Command(string id, string command, double? position, Func<bool>? isAuthorized = null)
+    public async Task<object> Command(string id, string command, double? position, Func<bool>? isAuthorized = null, Action<IReadOnlyCollection<string>>? validateSource = null)
     {
         if (command is not ("play" or "pause" or "previous" or "next" or "seek")) throw new ArgumentException("Неизвестная команда медиаплеера.");
         if (command == "seek" && (position is null || !double.IsFinite(position.Value) || position < 0))
@@ -29,6 +29,7 @@ public sealed class MediaService : IDisposable
         {
             await Snapshot(); // Drop closed sessions before accepting commands.
             if (isAuthorized is not null && !isAuthorized()) throw new InvalidOperationException("Доступ к пульту отозван или пульт выключен.");
+            validateSource?.Invoke(sessions.Keys);
             if (!sessions.TryGetValue(id, out var session)) throw new InvalidOperationException("Медиасессия завершена. Обновите список источников.");
             var controls = session.GetPlaybackInfo().Controls;
             var accepted = command switch

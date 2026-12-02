@@ -1,5 +1,10 @@
 const origin = 'https://music.yandex.ru';
 
+function parseUrl(input) {
+  try { return new URL(input); }
+  catch { return null; }
+}
+
 // Runs in the track page via chrome.scripting.executeScript. Keep it self-contained.
 export function controlYandexPage(intent, audible, attempted, hadAudio) {
   const media = [...document.querySelectorAll('audio,video')];
@@ -33,12 +38,29 @@ export function controlYandexPage(intent, audible, attempted, hadAudio) {
 }
 
 export function parseTrack(input) {
-  const url = new URL(input);
+  const url = parseUrl(input);
+  if (!url) throw new Error('Укажите ссылку на трек Яндекс Музыки.');
   if (url.origin !== origin || url.username || url.password ||
       !/^\/(?:album\/[0-9]{1,20}\/)?track\/[0-9]{1,20}\/?$/.test(url.pathname)) {
     throw new Error('Укажите ссылку на трек Яндекс Музыки.');
   }
   return origin + url.pathname.replace(/\/$/, '');
+}
+
+export function roomDestination(address, track) {
+  const room = parseUrl(address.trim());
+  if (!room || room.protocol !== 'https:' || room.username || room.password ||
+      room.pathname !== '/' || room.search || room.hash) {
+    throw new Error('Введите HTTPS-адрес комнаты SideWidget, указанный на ПК с колонкой.');
+  }
+  if (track) room.hash = new URLSearchParams({ track: parseTrack(track) });
+  return room.href;
+}
+
+export function isTrackPage(pageUrl, expectedUrl) {
+  const trackId = value => parseTrack(value).split('/').at(-1);
+  try { return trackId(pageUrl) === trackId(expectedUrl); }
+  catch { return false; }
 }
 
 export async function playTrack(browser, input, control) {

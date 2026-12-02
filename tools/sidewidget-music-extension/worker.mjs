@@ -1,4 +1,4 @@
-import { controlYandexPage, playTrack } from './playback.mjs';
+import { controlYandexPage, isTrackPage, playTrack, roomDestination } from './playback.mjs';
 import { registerTrackMenus } from './context-menu.mjs';
 import { commandPlayer, readPlayer } from './browser-player.mjs';
 
@@ -32,9 +32,14 @@ async function showTrackStatus(tabId, text, title) {
 
 registerTrackMenus(chrome, (trackUrl, tabId) => {
   void (async () => {
-    const pending = enqueuePlayback(trackUrl);
+    const { roomAddress } = await chrome.storage.local.get('roomAddress');
+    if (roomAddress) {
+      try { await chrome.tabs.create({ url: roomDestination(roomAddress, trackUrl) }); }
+      catch (error) { await showTrackStatus(tabId, '!', error.message); }
+      return;
+    }
     await showTrackStatus(tabId, '…', 'Запускаем трек в фоновой вкладке');
-    const result = await pending;
+    const result = await enqueuePlayback(trackUrl);
     if (result?.ok) await showTrackStatus(tabId, '✓', 'Трек играет в фоновой вкладке');
     else await showTrackStatus(tabId, '!', result?.message || 'Не удалось включить трек.');
   })().catch(() => {});
@@ -85,7 +90,7 @@ async function control(tabId, action, expectedUrl, wasAudible = false) {
   do {
     const tab = await chrome.tabs.get(tabId).catch(() => null);
     if (!tab) return action === 'pause';
-    if (tab.status === 'complete' && (!expectedUrl || tab.url?.split(/[?#]/, 1)[0].replace(/\/$/, '') === expectedUrl)) {
+    if (tab.status === 'complete' && (!expectedUrl || isTrackPage(tab.url, expectedUrl))) {
       if (action === 'play' && clicked && tab.audible) return true;
       const [result] = await chrome.scripting.executeScript({
         target: { tabId },

@@ -34,3 +34,17 @@ it('commits volume once and cancels an interrupted drag',async()=>{
  await act(async()=>fireEvent.pointerUp(slider));expect(send).toHaveBeenCalledTimes(1);expect(send).toHaveBeenLastCalledWith({command:'volume',volume:.7});
  fireEvent.pointerDown(slider);fireEvent.change(slider,{target:{value:'0.9'}});fireEvent.pointerCancel(slider);fireEvent.blur(slider);expect(send).toHaveBeenCalledTimes(1);
 });
+it('prefills a shared track and waits for an explicit play request',async()=>{
+ const track='https://music.yandex.ru/album/123/track/456';
+ history.replaceState(null,'','/#'+new URLSearchParams({track}));
+ try{
+  const request=vi.fn(async(path:string)=>new Response(JSON.stringify(path==='/remote/config'
+   ?{lanAccess:true,secureUrl:'https://192.168.1.23:47831/'}
+   :{...state,permissions:{playback:true,volume:true,tracks:true}})));
+  vi.stubGlobal('fetch',request);
+  render(<PhoneRemoteApp/>);
+  const input=await screen.findByRole('textbox',{name:'Ссылка на трек Яндекс Музыки'}) as HTMLInputElement;
+  expect(input.value).toBe(track);
+  expect(request.mock.calls.some(([path])=>path==='/api/command')).toBe(false);
+ }finally{history.replaceState(null,'','/');}
+});

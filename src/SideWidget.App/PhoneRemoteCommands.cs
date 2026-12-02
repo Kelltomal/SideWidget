@@ -33,7 +33,8 @@ sealed partial class Controller
                     if (room is not null)
                     {
                         var sessions = JsonSerializer.SerializeToElement(playing, Protocol.Json).GetProperty("sessions");
-                        var selected = sessions.EnumerateArray().Where(session => session.GetProperty("id").GetString() == room.SourceId).ToArray();
+                        var sourceId = room.ResolveSource(sessions.EnumerateArray().Select(session => session.GetProperty("id").GetString()!));
+                        var selected = sessions.EnumerateArray().Where(session => session.GetProperty("id").GetString() == sourceId).ToArray();
                         return new { media = new { available = true, sessions = selected, message = selected.Length == 0 ? "Владелец должен выбрать активный проигрыватель на ПК." : null },
                             audio = await Task.Run(() => audio.RemoteOutput(room.OutputId, room.VolumeLimit)) };
                     }
@@ -43,16 +44,19 @@ sealed partial class Controller
                 async (request, room) => { await onUi(async () =>
                 {
                     void CheckAccess() { if (request.StillAuthorized?.Invoke() != true) throw new RemoteFault("Доступ к пульту отозван или пульт выключен."); }
+                    void CheckRoomSource(IReadOnlyCollection<string> activeIds)
+                    {
+                        if (room is not null && request.Id != room.ResolveSource(activeIds))
+                            throw new RemoteFault("Эта медиасессия не выбрана владельцем комнаты.");
+                    }
                     CheckAccess();
                     if (room is not null && (request.Command is "volume" or "mute"))
                         await Task.Run(() => audio.RemoteOutput(room.OutputId, room.VolumeLimit, request.Volume, request.Muted, request.StillAuthorized));
                     else if (room is not null && request.Command == "track")
                         await desktopState.YandexMusic.Play(request.TrackUrl!, request.StillAuthorized!);
-                    else if (room is not null && request.Id != room.SourceId)
-                        throw new RemoteFault("Эта медиасессия не выбрана владельцем комнаты.");
                     else if (request.Command == "volume") await Task.Run(() => { CheckAccess(); return audio.Set(request.Volume, null, null, null); });
                     else if (request.Command == "mute") await Task.Run(() => { CheckAccess(); return audio.Set(null, request.Muted, null, null); });
-                    else await media.Command(request.Id!, request.Command, request.PositionSeconds, request.StillAuthorized);
+                    else await media.Command(request.Id!, request.Command, request.PositionSeconds, request.StillAuthorized, CheckRoomSource);
                     return new { };
                 }); }, LanMusicDiscovery.Advertise, LanMusicDiscovery.Find);
         }

@@ -32,6 +32,18 @@ if (actualCandidates.FirstOrDefault() is { } actual)
     var status = JsonSerializer.SerializeToElement(inspect.Invoke(null, [scope]));
     Check(status.GetProperty("category").ValueKind == JsonValueKind.Number && status.GetProperty("category").GetInt32() is 0 or 1 or 2, "real NLM reads selected home category without privilege: " + status.GetProperty("categoryError").GetString());
 }
+var oldSource = "browser:" + Guid.NewGuid().ToString("N");
+var newSource = "browser:" + Guid.NewGuid().ToString("N");
+var other = "other:" + Guid.NewGuid().ToString("N");
+var musicRoom = new MusicRoom(Guid.NewGuid(), "Room", oldSource, "output", 0.5);
+Check(musicRoom.ResolveSource([other, newSource]) == newSource, "room recovers after Windows regenerates selected session ID");
+Check(musicRoom.ResolveSource([newSource, oldSource]) == oldSource, "live original session has priority");
+Check(musicRoom.ResolveSource([other]) is null, "unrelated app cannot replace selected source");
+Check(musicRoom.ResolveSource([newSource, "browser:" + Guid.NewGuid().ToString("N")]) is null,
+    "ambiguous replacement requires owner selection");
+Check(musicRoom.ResolveSource(["browser:unrelated:" + Guid.NewGuid().ToString("N")]) is null,
+    "partial source identity cannot replace selected source");
+
 var directory = Path.Combine(Path.GetTempPath(), "SideWidget.Remote.Tests", Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(directory);
 var staleDirectory = Path.Combine(directory, "stale-setup");

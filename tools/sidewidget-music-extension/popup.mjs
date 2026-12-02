@@ -1,3 +1,5 @@
+import { roomDestination } from './playback.mjs';
+
 const byId = id => document.getElementById(id);
 const seek = byId('seek');
 const volume = byId('volume');
@@ -158,9 +160,53 @@ byId('previous-button').addEventListener('click', () => void command('previous')
 byId('next-button').addEventListener('click', () => void command('next'));
 play.addEventListener('click', () => void command(state.playing ? 'pause' : 'play'));
 mute.addEventListener('click', () => void command('mute', !state.muted));
+const roomInput = byId('room-address');
+const forgetRoom = byId('forget-room');
+let roomAddress = '';
+function showRoom(address) {
+  roomAddress = roomInput.value = address;
+  forgetRoom.hidden = !address;
+  byId('send-track').textContent = address ? 'В пульт' : 'Включить';
+}
+async function loadRoom() {
+  const saved = await chrome.storage.local.get('roomAddress');
+  if (saved.roomAddress) {
+    showRoom(saved.roomAddress);
+    byId('room-panel').open = true;
+  }
+}
+void loadRoom().catch(error => message(error.message, true));
+
+async function openRoom(address, track) {
+  try {
+    const room = roomDestination(address);
+    const url = roomDestination(room, track);
+    await chrome.storage.local.set({ roomAddress: room });
+    showRoom(room);
+    await chrome.tabs.create({ url });
+  } catch (error) {
+    message(error.message, true);
+  }
+}
+
+byId('room-form').addEventListener('submit', event => {
+  event.preventDefault();
+  void openRoom(roomInput.value);
+});
+forgetRoom.addEventListener('click', async () => {
+  try {
+    await chrome.storage.local.remove('roomAddress');
+    showRoom('');
+    roomInput.focus();
+  } catch (error) {
+    message(error.message, true);
+  }
+});
 byId('link-form').addEventListener('submit', event => {
   event.preventDefault();
-  void act({ type: 'player-track', url: byId('track-url').value.trim() });
+  const url = byId('track-url').value.trim();
+  if (roomAddress) void openRoom(roomAddress, url);
+  else void act({ type: 'player-track', url });
 });
 
 state = { loading: true };
