@@ -5,11 +5,12 @@ import { commandPlayer, readPlayer } from './browser-player.mjs';
 let connection;
 let commands = Promise.resolve();
 
-function enqueuePlayback(trackUrl, canPlay = () => true) {
+function enqueuePlayback(trackUrl, connected = () => true, deadline = Date.now() + 14_000) {
+  const canPlay = () => connected() && Date.now() < deadline;
   return enqueue(async () => {
-    if (!canPlay()) return;
     try {
-      await playTrack(chrome, trackUrl, control);
+      await playTrack(chrome, trackUrl, (tabId, action, url, audible) =>
+        control(tabId, action, url, audible, canPlay, deadline), canPlay);
       return { ok: true };
     } catch (error) {
       return { ok: false, message: error.message };
@@ -77,34 +78,38 @@ function connect() {
       return;
     }
     if (typeof message?.trackUrl !== 'string') return;
-    void enqueuePlayback(message.trackUrl, () => connection === port).then(status => {
+    const deadline = Number.isSafeInteger(message.playBefore)
+      ? Math.min(message.playBefore, Date.now() + 14_000)
+      : Date.now() + 14_000;
+    void enqueuePlayback(message.trackUrl, () => connection === port, deadline).then(status => {
       if (status && connection === port) port.postMessage(status);
     }).catch(() => {});
   });
 }
 
-async function control(tabId, action, expectedUrl, wasAudible = false) {
-  const deadline = Date.now() + (action === 'play' ? 9500 : 1800);
+async function control(tabId, action, expectedUrl, wasAudible = false, canPlay, playbackDeadline) {
+  const deadline = Math.min(playbackDeadline, Date.now() + (action === 'play' ? 9500 : 1800));
   let clicked = false;
   let confirmed = false;
-  do {
+  while (canPlay() && Date.now() < deadline) {
     const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!canPlay() || Date.now() >= deadline) return false;
     if (!tab) return action === 'pause';
     if (tab.status === 'complete' && (!expectedUrl || isTrackPage(tab.url, expectedUrl))) {
-      if (action === 'play' && clicked && tab.audible) return true;
       const [result] = await chrome.scripting.executeScript({
         target: { tabId },
         world: 'MAIN',
-        args: [action, tab.audible === true, clicked, wasAudible],
+        args: [action, tab.audible === true, clicked, wasAudible, deadline],
         func: controlYandexPage
       }).catch(() => []);
+      if (!canPlay()) return false;
       if (action === 'playing') return result?.result === true;
       if (result?.result === true && (action === 'pause' || confirmed)) return true;
       confirmed = result?.result === true;
-      clicked ||= result?.result === 'clicked' || confirmed;
+      clicked ||= result?.result === 'clicked';
     }
     await new Promise(resolve => setTimeout(resolve, 220));
-  } while (Date.now() < deadline);
+  }
   return false;
 }
 

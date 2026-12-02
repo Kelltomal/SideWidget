@@ -29,15 +29,9 @@ sealed partial class Controller
             phoneRemote = new(Path.Combine(Store.DirectoryPath, "phone-remote"),
                 room => onUi(async () =>
                 {
-                    var playing = await media.Get();
+                    var playing = await media.Get(room is null ? null : room.ResolveSource);
                     if (room is not null)
-                    {
-                        var sessions = JsonSerializer.SerializeToElement(playing, Protocol.Json).GetProperty("sessions");
-                        var sourceId = room.ResolveSource(sessions.EnumerateArray().Select(session => session.GetProperty("id").GetString()!));
-                        var selected = sessions.EnumerateArray().Where(session => session.GetProperty("id").GetString() == sourceId).ToArray();
-                        return new { media = new { available = true, sessions = selected, message = selected.Length == 0 ? "Владелец должен выбрать активный проигрыватель на ПК." : null },
-                            audio = await Task.Run(() => audio.RemoteOutput(room.OutputId, room.VolumeLimit)) };
-                    }
+                        return new { media = playing, audio = await Task.Run(() => audio.RemoteOutput(room.OutputId, room.VolumeLimit)) };
                     var levels = JsonSerializer.SerializeToElement(await Task.Run(audio.Get), Protocol.Json);
                     return new { media = playing, audio = new { volume = levels.GetProperty("volume"), muted = levels.GetProperty("muted"), available = levels.GetProperty("available") } };
                 }),

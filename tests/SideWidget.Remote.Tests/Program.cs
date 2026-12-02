@@ -46,6 +46,26 @@ Check(musicRoom.ResolveSource(["browser:unrelated:" + Guid.NewGuid().ToString("N
 
 var directory = Path.Combine(Path.GetTempPath(), "SideWidget.Remote.Tests", Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(directory);
+var registration = Path.Combine(directory, "native-messaging");
+Directory.CreateDirectory(registration);
+var chromeManifest = Path.Combine(registration, "com.sidewidget.music.chrome.json");
+var edgeManifest = Path.Combine(registration, "com.sidewidget.music.edge.json");
+const string extensionOrigin = "chrome-extension://bjnhdfdpjlncmlahjkkhififlacfleic/";
+var previousPath = Path.Combine(directory, "Old", "SideWidget.App.exe");
+var currentPath = Path.Combine(directory, "New", "SideWidget.App.exe");
+var manifest = new { name = "com.sidewidget.music", type = "stdio", path = previousPath, allowed_origins = new[] { extensionOrigin } };
+File.WriteAllText(chromeManifest, JsonSerializer.Serialize(manifest));
+var customManifest = JsonSerializer.Serialize(manifest with { allowed_origins = ["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"] });
+File.WriteAllText(edgeManifest, customManifest);
+SideWidget.App.YandexMusicBridge.RefreshRegistration(registration, currentPath);
+using (var saved = JsonDocument.Parse(File.ReadAllText(chromeManifest)))
+{
+    Check(saved.RootElement.GetProperty("path").GetString() == currentPath, "installed extension follows a moved SideWidget");
+    Check(saved.RootElement.GetProperty("allowed_origins")[0].GetString() == extensionOrigin, "rebind keeps the packaged extension origin");
+}
+Check(File.ReadAllText(edgeManifest) == customManifest, "custom native host remains under manual registration");
+SideWidget.App.YandexMusicBridge.RefreshRegistration(Path.Combine(directory, "missing"), currentPath);
+Check(!Directory.Exists(Path.Combine(directory, "missing")), "upgrade does not install a new native host");
 var staleDirectory = Path.Combine(directory, "stale-setup");
 using (var service = new SideWidget.App.PhoneRemoteService(staleDirectory, _ => Task.FromResult<object>(new { }), (_, _) => Task.CompletedTask,
     (_, _, _) => throw new InvalidOperationException("Stale settings must not advertise."), _ => Task.FromResult<object>(Array.Empty<object>())))

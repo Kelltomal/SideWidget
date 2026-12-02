@@ -154,6 +154,20 @@ await checks.Run("Core Audio read", () =>
     return Task.CompletedTask;
 });
 
+await checks.Run("GSMTC wait ends even if Windows ignores cancellation", async () =>
+{
+    var stuck = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+    try
+    {
+        await MediaService.AwaitWindows(_ => stuck.Task, TimeSpan.FromMilliseconds(30))
+            .WaitAsync(TimeSpan.FromSeconds(2));
+        throw new Exception("Stalled Windows request returned a result.");
+    }
+    catch (OperationCanceledException) { }
+    finally { stuck.TrySetResult(1); }
+    Require(await MediaService.AwaitWindows(_ => Task.FromResult(2), TimeSpan.FromSeconds(1)) == 2);
+});
+
 await checks.Run("GSMTC read and artwork bounds", async () =>
 {
     using var service = new MediaService();

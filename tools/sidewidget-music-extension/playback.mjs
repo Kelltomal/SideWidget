@@ -6,7 +6,8 @@ function parseUrl(input) {
 }
 
 // Runs in the track page via chrome.scripting.executeScript. Keep it self-contained.
-export function controlYandexPage(intent, audible, attempted, hadAudio) {
+export function controlYandexPage(intent, audible, attempted, hadAudio, deadline) {
+  if (deadline !== undefined && Date.now() >= deadline) return false;
   const media = [...document.querySelectorAll('audio,video')];
   const active = media.filter(element => !element.paused && !element.ended);
   const playing = active.some(element => element.readyState >= 2);
@@ -29,8 +30,8 @@ export function controlYandexPage(intent, audible, attempted, hadAudio) {
 
   // A track URL opens a track modal over the album. The album also has a Play button.
   const trackButtons = buttons.filter(button => button.closest('[class*="TrackModalControls_controlsContainer__"]'));
-  if (playing || trackButtons.some(isPause) || attempted && (audible || sessionPlaying)) return true;
-  if (active.length > 0) return false;
+  if (trackButtons.some(isPause) || attempted && (playing || audible || sessionPlaying)) return true;
+  if (active.length > 0 || audible || sessionPlaying) return false;
   const play = !attempted && trackButtons.find(isPlay);
   if (!play) return false;
   play.click();
@@ -63,7 +64,11 @@ export function isTrackPage(pageUrl, expectedUrl) {
   catch { return false; }
 }
 
-export async function playTrack(browser, input, control) {
+export async function playTrack(browser, input, control, canPlay = () => true) {
+  function checkDeadline() {
+    if (!canPlay()) throw new Error('Вышло время запуска трека. Повторите вручную.');
+  }
+  checkDeadline();
   const url = parseTrack(input);
   const { playerTabId } = await browser.storage.session.get('playerTabId');
   const tabs = await browser.tabs.query({ url: origin + '/*' });
@@ -72,22 +77,30 @@ export async function playTrack(browser, input, control) {
     tab,
     playing: tab.audible === true || await control(tab.id, 'playing')
   })));
-  for (const {tab,playing} of previous.filter(entry => entry.playing || entry.tab === managed)) {
+  const pauseResults = await Promise.allSettled(previous.filter(entry => entry.playing || entry.tab === managed).map(async ({ tab, playing }) => {
+    checkDeadline();
     const alreadyMuted = tab.mutedInfo?.muted === true;
     if (!alreadyMuted) await browser.tabs.update(tab.id, { muted: true });
     if (!await control(tab.id, 'pause', undefined, playing)) {
       throw new Error('Не удалось поставить прошлую вкладку Яндекс Музыки на паузу. Она приглушена.');
     }
     if (!alreadyMuted) await browser.tabs.update(tab.id, { muted: false });
-  }
+  }));
+  const pauseFailure = pauseResults.find(result => result.status === 'rejected');
+  if (pauseFailure) throw pauseFailure.reason;
+  checkDeadline();
   const windows = managed ? [] : await browser.windows.getAll({ windowTypes: ['normal'] });
   if (!managed && windows.length === 0) throw new Error('Откройте окно Chrome или Edge на ПК-хосте.');
+  checkDeadline();
   const target = managed
     ? await browser.tabs.update(managed.id, { url })
     : await browser.tabs.create({ url, active: false, windowId: windows.find(window => window.focused)?.id ?? windows[0].id });
   if (target.id === undefined) throw new Error('Не удалось открыть вкладку Яндекс Музыки.');
   await browser.storage.session.set({ playerTabId: target.id });
-  if (!await control(target.id, 'play', url)) {
+  checkDeadline();
+  const started = await control(target.id, 'play', url);
+  checkDeadline();
+  if (!started) {
     throw new Error('Яндекс Музыка не подтвердила запуск. Проверьте вход и разрешение автовоспроизведения на ПК-хосте.');
   }
 }

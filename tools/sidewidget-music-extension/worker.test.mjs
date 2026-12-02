@@ -141,3 +141,60 @@ test('accepts a canonical album redirect only for the requested track', () => {
   assert.equal(isTrackPage('https://example.com/album/123/track/456', short), false);
   assert.equal(isTrackPage('https://music.yandex.ru/album/123', short), false);
 });
+
+test('existing audio cannot confirm the requested track before clicking its control', () => {
+  const prior = globalThis.document;
+  try {
+    globalThis.document = { querySelectorAll: selector => selector === 'audio,video'
+      ? [{ paused: false, ended: false, readyState: 4 }] : [] };
+    assert.equal(controlYandexPage('play', true, false, false), false);
+  } finally { globalThis.document = prior; }
+});
+
+test('an expired launch does not touch browser tabs or play controls', async () => {
+  const actions = [];
+  const browser = {
+    storage: { session: { get: async () => ({}), set: async () => {} } },
+    tabs: { query: async () => [], create: async () => { actions.push('create'); return { id: 1 }; } },
+    windows: { getAll: async () => [{ id: 8, focused: true }] },
+  };
+  await assert.rejects(playTrack(browser, track, async () => true, () => false), /время/);
+  assert.deepEqual(actions, []);
+});
+
+test('an expired launch cannot navigate after waiting for the browser', async () => {
+  let allowed = true;
+  const actions = [];
+  const browser = {
+    storage: { session: { get: async () => ({}), set: async () => {} } },
+    tabs: { query: async () => [], create: async () => { actions.push('create'); return { id: 1 }; } },
+    windows: { getAll: async () => { allowed = false; return [{ id: 8, focused: true }]; } },
+  };
+  await assert.rejects(playTrack(browser, track, async () => true, () => allowed), /время/);
+  assert.deepEqual(actions, []);
+});
+
+test('an expired page injection cannot click a valid track control', () => {
+  const prior = globalThis.document;
+  const clicks = [];
+  try {
+    globalThis.document = { querySelectorAll: selector => selector === 'button'
+      ? [{ disabled: false, getClientRects: () => [1], getAttribute: () => 'Play',
+        closest: () => true, click: () => clicks.push('play') }] : [] };
+    assert.equal(controlYandexPage('play', false, false, false, 1), false);
+    assert.deepEqual(clicks, []);
+  } finally { globalThis.document = prior; }
+});
+
+test('a late browser response cannot confirm playback', async () => {
+  let allowed = true;
+  const browser = {
+    storage: { session: { get: async () => ({}), set: async () => {} } },
+    tabs: { query: async () => [], create: async () => ({ id: 1 }) },
+    windows: { getAll: async () => [{ id: 8, focused: true }] },
+  };
+  await assert.rejects(playTrack(browser, track, async () => {
+    allowed = false;
+    return true;
+  }, () => allowed), /время/);
+});

@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.IO.Pipes;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using SideWidget.Remote;
 
 namespace SideWidget.App;
@@ -50,7 +51,9 @@ sealed class YandexMusicBridge : IDisposable
             try
             {
                 if (!allowed()) throw new RemoteFault("Доступ к пульту отозван или пульт выключен.");
-                await Write(pipe, new { trackUrl = YandexTrack.Normalize(url) }, deadline.Token);
+                // Give the browser time to report its local deadline before closing the pipe.
+                var playBefore = DateTimeOffset.UtcNow.AddSeconds(14).ToUnixTimeMilliseconds();
+                await Write(pipe, new { trackUrl = YandexTrack.Normalize(url), playBefore }, deadline.Token);
                 answer = await result.Task.WaitAsync(deadline.Token);
             }
             catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException or JsonException)
@@ -102,6 +105,47 @@ sealed class YandexMusicBridge : IDisposable
             {
                 try { Listen(); }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            }
+        }
+    }
+
+    // Refresh only manifests previously installed by the bundled registration script.
+    internal static void RefreshRegistration(string directory, string? executable)
+    {
+        const string origin = "chrome-extension://bjnhdfdpjlncmlahjkkhififlacfleic/";
+        if (!string.Equals(Path.GetFileName(executable), "SideWidget.App.exe", StringComparison.OrdinalIgnoreCase) ||
+            !Directory.Exists(directory)) return;
+        foreach (var browser in new[] { "chrome", "edge" })
+        {
+            var path = Path.Combine(directory, $"com.sidewidget.music.{browser}.json");
+            string? temporary = null;
+            try
+            {
+                var info = new FileInfo(path);
+                if (!info.Exists || info.Length is < 2 or > 4096 ||
+                    (info.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                if (JsonNode.Parse(File.ReadAllText(path)) is not JsonObject definition ||
+                    (string?)definition["name"] != "com.sidewidget.music" ||
+                    (string?)definition["type"] != "stdio" ||
+                    definition["allowed_origins"] is not JsonArray { Count: 1 } origins ||
+                    (string?)origins[0] != origin) continue;
+                var previous = (string?)definition["path"];
+                if (!string.Equals(Path.GetFileName(previous), "SideWidget.App.exe", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(previous, executable, StringComparison.OrdinalIgnoreCase)) continue;
+                definition["path"] = executable;
+                temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                File.WriteAllText(temporary, definition.ToJsonString());
+                File.Move(temporary, path, overwrite: true);
+                temporary = null;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or FormatException) { }
+            finally
+            {
+                if (temporary is not null)
+                {
+                    try { File.Delete(temporary); }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+                }
             }
         }
     }

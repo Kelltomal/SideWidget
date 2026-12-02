@@ -78,6 +78,8 @@ sealed partial class DesktopApp : Application
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SideWidget");
             windows=new DesktopWindows(directory);
             windows.Start();
+            if (Program.MeasurementDirectory is null)
+                YandexMusicBridge.RefreshRegistration(Path.Combine(directory, "native-messaging"), Environment.ProcessPath);
         }
         catch(Exception error)
         {
