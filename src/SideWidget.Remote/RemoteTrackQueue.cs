@@ -21,7 +21,7 @@ sealed class RemoteTrackQueue
         lock (gate)
         {
             Prune(allowed);
-            return tracks.Count > 0 && starting is null && error is null ? (playerId, playbackRevision) : null;
+            return tracks.Count > 0 && starting is null ? (playerId, playbackRevision) : null;
         }
     }
 
@@ -75,7 +75,7 @@ sealed class RemoteTrackQueue
         lock (gate)
         {
             Prune(allowed);
-            if (revision != playbackRevision || tracks.Count == 0 || starting is not null || error is not null) return null;
+            if (revision != playbackRevision || tracks.Count == 0 || starting is not null) return null;
             var prior = previous;
             previous = sample;
             if (sample is not null)

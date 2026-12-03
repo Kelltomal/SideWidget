@@ -95,9 +95,21 @@ var commands = new List<RemoteCommand>();
 TaskCompletionSource? dispatchReached = null, releaseDispatch = null;
 TaskCompletionSource<RemoteCommand>? autoStarted = null;
 RemotePlayback? sampledPlayback = null;
+int failNextQueueLaunch = 0, queueLaunchAttempts = 0;
 await using var server = new RemoteServer(httpAccess, adapter, config, web,
     () => Task.FromResult<object>(new { media = new { available = true, sessions = new[] { new { id = "live-session", artwork = "data:image/png;base64,dGVzdA==" } } }, audio = new { volume = .5, muted = false } }),
-    async c => { if (dispatchReached is not null) { dispatchReached.TrySetResult(); await releaseDispatch!.Task; } if (c.StillAuthorized?.Invoke() != true) throw new RemoteFault("Access revoked before dispatch"); commands.Add(c); autoStarted?.TrySetResult(c); },
+    async c =>
+    {
+        if (dispatchReached is not null) { dispatchReached.TrySetResult(); await releaseDispatch!.Task; }
+        if (c.StillAuthorized?.Invoke() != true) throw new RemoteFault("Access revoked before dispatch");
+        if (c.QueueId is not null)
+        {
+            Interlocked.Increment(ref queueLaunchAttempts);
+            if (Interlocked.Exchange(ref failNextQueueLaunch, 0) != 0) throw new InvalidOperationException("Transient player failure");
+        }
+        commands.Add(c);
+        autoStarted?.TrySetResult(c);
+    },
     (_, _) => Task.FromResult(Volatile.Read(ref sampledPlayback)));
 await server.StartAsync();
 using var handler = new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false };
@@ -189,6 +201,25 @@ Check(!autoStarted.Task.IsCompleted, "track is preserved while it still plays ne
 Volatile.Write(ref sampledPlayback, playingTrack with { Playing = false, Position = 120 });
 var advanced = await autoStarted.Task.WaitAsync(TimeSpan.FromSeconds(4));
 Check(advanced.TrackUrl == trackUrl && advanced.PlaybackSource == "Vivaldi.test", "host starts FIFO on natural end without a phone poll and targets the same source");
+autoStarted = null;
+Volatile.Write(ref sampledPlayback, playingTrack with { Position = 60 });
+Check((await AddTrack(trackUrl)).IsSuccessStatusCode, "track queued for recovery test");
+var failedId = (await client.GetFromJsonAsync<JsonElement>("/api/state")).GetProperty("queue").GetProperty("tracks")[0].GetProperty("id").GetString();
+Interlocked.Exchange(ref failNextQueueLaunch, 1);
+Check(!(await client.PostAsJsonAsync("/api/command", new { requestId = Guid.NewGuid(), command = "queue.play", queueId = failedId })).IsSuccessStatusCode,
+    "temporary failure is reported while retaining the queued item");
+autoStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+var attemptsAfterFailure = Volatile.Read(ref queueLaunchAttempts);
+await Task.Delay(650);
+Check(Volatile.Read(ref queueLaunchAttempts) == attemptsAfterFailure, "recovery does not interrupt the playing track");
+Interlocked.Exchange(ref failNextQueueLaunch, 1);
+Volatile.Write(ref sampledPlayback, playingTrack);
+await Task.Delay(650);
+Volatile.Write(ref sampledPlayback, playingTrack with { Playing = false, Position = 120 });
+var recovered = await Task.WhenAny(autoStarted.Task, Task.Delay(4000));
+Check(recovered == autoStarted.Task && autoStarted.Task.Result.QueueId == failedId &&
+    Volatile.Read(ref queueLaunchAttempts) == attemptsAfterFailure + 2,
+    "queue observes the next natural end after a failure and retries once while the source is idle");
 autoStarted = null;
 httpAccess.SetHomeTracks(homeDevice.DeviceId!, false);
 Check((await SendTrack()).StatusCode == HttpStatusCode.Forbidden, "home track permission is revoked immediately");

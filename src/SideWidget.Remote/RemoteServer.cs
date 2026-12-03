@@ -197,7 +197,12 @@ public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, Rem
                 {
                     var sample = await readPlayback!(watch.Player, token);
                     if (!token.IsCancellationRequested && queue.Observe(sample, watch.Revision, CanQueue) is { } playback)
-                        await RunQueued(playback);
+                        await RunQueued(playback, async () =>
+                        {
+                            await Task.Delay(TimeSpan.FromSeconds(1), token);
+                            var current = await readPlayback!(watch.Player, token);
+                            return current is null || (!current.Playing && current.Position >= current.Duration);
+                        });
                 }
                 catch (Exception error) when (error is not OutOfMemoryException) { queue.ResetPlayback(); }
             }
@@ -205,13 +210,19 @@ public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, Rem
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
-    async Task RunQueued(RemoteCommand playback)
+    async Task RunQueued(RemoteCommand playback, Func<Task<bool>>? retryWhenIdle = null)
     {
         string? failure = null;
         try
         {
-            if (playback.StillAuthorized?.Invoke() != true) throw new RemoteFault("Доступ к очереди отозван.");
-            await command(playback);
+            try { await Dispatch(); }
+            catch (Exception error) when (retryWhenIdle is not null &&
+                error is not (OutOfMemoryException or OperationCanceledException) &&
+                playback.StillAuthorized?.Invoke() == true)
+            {
+                if (!await retryWhenIdle()) throw;
+                await Dispatch();
+            }
         }
         catch (RemoteFault error) { failure = error.Message; throw; }
         catch (Exception error) when (error is not OutOfMemoryException)
@@ -220,6 +231,12 @@ public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, Rem
             throw;
         }
         finally { queue.Finish(playback.QueueId!, failure); }
+
+        Task Dispatch()
+        {
+            if (playback.StillAuthorized?.Invoke() != true) throw new RemoteFault("Доступ к очереди отозван.");
+            return command(playback);
+        }
     }
 
     async Task LookupTitle(string id, string url, CancellationToken token)
