@@ -20,6 +20,8 @@
     <Compile Include="../../src/SideWidget.App/CoreAudioInterop.cs" Link="Services/CoreAudioInterop.cs" />
     <Compile Include="../../src/SideWidget.App/EverythingService.cs" Link="Services/EverythingService.cs" />
     <Compile Include="../../src/SideWidget.App/InternetService.cs" Link="Services/InternetService.cs" />
+    <Compile Include="../../src/SideWidget.App/MediaAudioProcess.cs" Link="Services/MediaAudioProcess.cs" />
+    <Compile Include="../../src/SideWidget.App/ProcessAudioLoopback.cs" Link="Services/ProcessAudioLoopback.cs" />
     <Compile Include="../../src/SideWidget.App/MediaService.cs" Link="Services/MediaService.cs" />
     <Compile Include="../../src/SideWidget.App/SystemMetrics.cs" Link="Services/SystemMetrics.cs" />
     <!-- Compile the picker, but never invoke it or install hooks from this harness. -->

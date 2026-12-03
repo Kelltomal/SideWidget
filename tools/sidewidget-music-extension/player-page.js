@@ -65,10 +65,14 @@
     previoustrack: /^(предыдущ|previous)/i,
   };
 
-  function playerButton(action) {
-    return [...document.querySelectorAll('[class*="PlayerBar"] button')].find(button =>
+  function playerButton(action, selector = '[class*="PlayerBar"] button') {
+    return [...document.querySelectorAll(selector)].find(button =>
       !button.disabled && button.getClientRects().length &&
-      labels[action]?.test((button.getAttribute('aria-label') || button.title || '').trim()));
+      labels[action]?.test((button.getAttribute('aria-label') || button.title || button.textContent || '').trim()));
+  }
+
+  function trackPlayButton() {
+    return playerButton('play', '[class*="TrackModalControls_controlsContainer__"] button');
   }
 
   function snapshot() {
@@ -95,7 +99,7 @@
       volume: media?.volume ?? null,
       muted: media?.muted ?? false,
       capabilities: {
-        play: Boolean(media || handlers.has('play') || playerButton('play')),
+        play: Boolean(media || handlers.has('play') || playerButton('play') || trackPlayButton()),
         pause: Boolean(media || handlers.has('pause') || playerButton('pause')),
         next: handlers.has('nexttrack') || Boolean(playerButton('nexttrack')),
         previous: handlers.has('previoustrack') || Boolean(playerButton('previoustrack')),
@@ -108,6 +112,10 @@
 
   const movement = { play: 'play', pause: 'pause', next: 'nexttrack', previous: 'previoustrack' };
   async function request(action, value, token) {
+    if (action === 'track-playing') {
+      const media = currentMedia();
+      return Boolean(media && !media.paused && !media.ended && media.readyState >= 2);
+    }
     const { media, state } = snapshot();
     if (action === 'state') return state;
     if (token !== state.token) throw Error('Трек сменился. Повторите действие для нового трека.');
@@ -128,13 +136,24 @@
       else media.currentTime = value;
     } else {
       const type = movement[action];
+      const track = action === 'play' && trackPlayButton();
       const handler = handlers.get(type);
       const button = playerButton(type);
-      if (handler) await handler({ action: type });
+      if (track) track.click();
+      else if (handler) await handler({ action: type });
       else if (button) button.click();
       else if (action === 'play') await media.play();
       else if (action === 'pause') media.pause();
       else throw Error('Кнопка переключения сейчас недоступна.');
+    }
+    if (action === 'play') {
+      const deadline = Date.now() + 5000;
+      do {
+        const { state } = snapshot();
+        if (state.playing) return state;
+        await new Promise(resolve => setTimeout(resolve, 200));
+      } while (Date.now() < deadline);
+      throw Error('Яндекс Музыка не подтвердила запуск. Проверьте вход и разрешение автовоспроизведения.');
     }
     return snapshot().state;
   }

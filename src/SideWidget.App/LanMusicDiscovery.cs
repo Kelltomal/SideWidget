@@ -29,7 +29,7 @@ sealed class LanMusicDiscovery : IAsyncDisposable
         index = checked((uint)nic.GetIPProperties().GetIPv4Properties()!.Index);
         var address = BitConverter.ToUInt32(adapter.Address.GetAddressBytes());
         string[] keys = room.DnsName is null ? ["v", "room"] : ["v", "room", "dns"];
-        string[] values = room.DnsName is null ? ["1", room.Name] : ["1", room.Name, room.DnsName];
+        string[] values = room.DnsName is null ? ["2", room.Name] : ["2", room.Name, room.DnsName];
         instance = DnsServiceConstructInstance($"{room.Id:N}.{Service}.local", $"sidewidget-{room.Id:N}.local",
             ref address, IntPtr.Zero, checked((ushort)port), 0, 0, (uint)keys.Length, keys, values);
         if (instance == IntPtr.Zero) throw new InvalidOperationException("Не удалось создать объявление пульта.");
@@ -50,7 +50,7 @@ sealed class LanMusicDiscovery : IAsyncDisposable
             if (!properties.TryGetValue(Properties[0], out var name) || name is not string instanceName ||
                 !Guid.TryParseExact(instanceName, "N", out var id) || id == localId ||
                 !properties.TryGetValue(Properties[1], out var rawPort) || rawPort is not ushort port || port < 1024 ||
-                !properties.TryGetValue(Properties[2], out var attributes) || attributes is not string[] txt || !txt.Contains("v=1") ||
+                !properties.TryGetValue(Properties[2], out var attributes) || attributes is not string[] txt || !txt.Contains("v=2") ||
                 !properties.TryGetValue(Properties[3], out var addresses) || addresses is not string[] ips) return;
             var room = txt.FirstOrDefault(value => value.StartsWith("room=", StringComparison.Ordinal))?[5..];
             if (string.IsNullOrWhiteSpace(room) || room.Length > 60 || room.Any(char.IsControl)) return;
@@ -61,7 +61,7 @@ sealed class LanMusicDiscovery : IAsyncDisposable
             var dns = txt.FirstOrDefault(value => value.StartsWith("dns=", StringComparison.Ordinal))?[4..];
             var host = dns is not null && MusicRoom.IsDnsName(dns) ? dns : address.ToString();
             lock (found)
-                if (found.Count < 64) found[id] = new { id, room, url = $"https://{host}:{port}/" };
+                if (found.Count < 64) found[id] = new { id, room, url = $"http://{host}:{port}/" };
         }
         watcher.Added += (_, item) => Add(item);
         watcher.Updated += async (_, update) =>

@@ -15,8 +15,8 @@ public sealed partial class MainWindow
         if(html.Length>1500000)throw new CommandFault("print","Документ печати слишком большой. Уменьшите количество стикеров.");
         var window=new Window{Title=DesktopLanguage.Text("SideWidget — печать QR-стикеров")};
         var view=new WebView2();
-        var print=new Button{Content=DesktopLanguage.Text("Печать…"),IsEnabled=false};
-        var close=new Button{Content=DesktopLanguage.Text("Закрыть")};
+        var print=new OpticalButton{Content=DesktopLanguage.Text("Печать…"),IsEnabled=false};
+        var close=new OpticalButton{Content=DesktopLanguage.Text("Закрыть")};
         var controls=new StackPanel{Orientation=Orientation.Horizontal,Spacing=12};
         controls.Children.Add(print);controls.Children.Add(close);
         var status=new TextBlock{TextWrapping=TextWrapping.Wrap};

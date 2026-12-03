@@ -52,7 +52,7 @@ public sealed partial class MainWindow
             core.NavigationCompleted += (_, e) =>
             {
                 if (!closed && !e.IsSuccess && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
-                    window.Content = new TextBlock { Text = DesktopLanguage.Text("Не удалось открыть защищённый пульт. Проверьте связь по LAN и доверие к сертификату на этом ПК."), Margin = new Thickness(24), TextWrapping = TextWrapping.Wrap };
+                    window.Content = new TextBlock { Text = DesktopLanguage.Text("Не удалось открыть пульт. Проверьте адрес и подключение к локальной сети."), Margin = new Thickness(24), TextWrapping = TextWrapping.Wrap };
             };
             core.Navigate(address.AbsoluteUri);
             return new { };

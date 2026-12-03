@@ -1,4 +1,6 @@
-import { roomDestination } from './playback.mjs';
+import {installOpticalButtons} from './optical-buttons.mjs';
+
+installOpticalButtons();
 
 const byId = id => document.getElementById(id);
 const seek = byId('seek');
@@ -137,9 +139,10 @@ function command(action, value, target = state) {
 }
 
 function bindRange(element, output, action, format, transform) {
+  const boundedValue = () => Math.min(Number(element.max), Math.max(Number(element.min), element.valueAsNumber));
   element.addEventListener('input', () => {
     if (!editing.has(element)) editing.set(element, { tabId: state.tabId, token: state.token });
-    const text = format(Number(element.value));
+    const text = format(boundedValue());
     byId(output).textContent = text;
     element.setAttribute('aria-valuetext', text);
   });
@@ -147,7 +150,8 @@ function bindRange(element, output, action, format, transform) {
     const target = editing.get(element);
     editing.delete(element);
     if (element.disabled) return;
-    void command(action, transform(Number(element.value)), target);
+    const value = boundedValue();
+    if (Number.isFinite(value)) void command(action, transform(value), target);
   });
   for (const event of ['pointercancel', 'blur']) element.addEventListener(event, () => {
     if (editing.delete(element)) render();
@@ -160,53 +164,28 @@ byId('previous-button').addEventListener('click', () => void command('previous')
 byId('next-button').addEventListener('click', () => void command('next'));
 play.addEventListener('click', () => void command(state.playing ? 'pause' : 'play'));
 mute.addEventListener('click', () => void command('mute', !state.muted));
-const roomInput = byId('room-address');
-const forgetRoom = byId('forget-room');
-let roomAddress = '';
-function showRoom(address) {
-  roomAddress = roomInput.value = address;
-  forgetRoom.hidden = !address;
-  byId('send-track').textContent = address ? 'В пульт' : 'Включить';
-}
-async function loadRoom() {
-  const saved = await chrome.storage.local.get('roomAddress');
-  if (saved.roomAddress) {
-    showRoom(saved.roomAddress);
-    byId('room-panel').open = true;
-  }
-}
-void loadRoom().catch(error => message(error.message, true));
-
-async function openRoom(address, track) {
-  try {
-    const room = roomDestination(address);
-    const url = roomDestination(room, track);
-    await chrome.storage.local.set({ roomAddress: room });
-    showRoom(room);
-    await chrome.tabs.create({ url });
-  } catch (error) {
-    message(error.message, true);
-  }
-}
-
-byId('room-form').addEventListener('submit', event => {
-  event.preventDefault();
-  void openRoom(roomInput.value);
-});
-forgetRoom.addEventListener('click', async () => {
-  try {
-    await chrome.storage.local.remove('roomAddress');
-    showRoom('');
-    roomInput.focus();
-  } catch (error) {
-    message(error.message, true);
-  }
-});
 byId('link-form').addEventListener('submit', event => {
   event.preventDefault();
-  const url = byId('track-url').value.trim();
-  if (roomAddress) void openRoom(roomAddress, url);
-  else void act({ type: 'player-track', url });
+  void act({ type: 'player-track', url: byId('track-url').value.trim() });
+});
+
+byId('remote-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const error = byId('remote-error');
+  error.hidden = true;
+  const url = URL.parse(byId('remote-url').value);
+  if (url?.protocol !== 'http:' || Number(url.port) < 1024 || url.username || url.password ||
+      url.pathname !== '/' || url.search || (url.hash && !url.hash.startsWith('#invite='))) {
+    error.textContent = 'Вставьте HTTP-ссылку из окна подключений SideWidget.';
+    error.hidden = false;
+    return;
+  }
+  try {
+    await chrome.tabs.create({ url: url.href });
+  } catch {
+    error.textContent = 'Chrome не смог открыть пульт. Попробуйте ещё раз.';
+    error.hidden = false;
+  }
 });
 
 state = { loading: true };

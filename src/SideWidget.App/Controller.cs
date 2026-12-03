@@ -170,10 +170,11 @@ sealed partial class Controller
                 case "apps.reorder":Launcher.Reorder(p.GetProperty("ids").Deserialize<string[]>(Protocol.Json)??[]);return Snapshot();
                 case "media.get":return await media.Get();
                 case "remote.get":case "remote.configure":case "remote.setup":case "remote.invite":case "remote.decide":case "remote.revoke":
-                case "remote.discovery":case "remote.open":case "remote.room":return await PhoneRemoteCommand(c);
+                case "remote.discovery":case "remote.open":case "remote.room":case "remote.tracks":return await PhoneRemoteCommand(c);
                 case "media.command":return await media.Command(Text("id",256),Text("command",20),p.TryGetProperty("positionSeconds",out var pos)?pos.GetDouble():null);
                 case "visualizer.get":var frame=Spectrum.Latest;return new{frame.Available,frame.Message,frame.Bands,frame.Rms,frame.Sequence,settings=Settings.Visualizer??new VisualizerOptions()};
-                case "visualizer.settings":var visualizer=p.Deserialize<VisualizerOptions>(Protocol.Json)??throw new CommandFault("visualizer","Некорректные настройки визуализации");visualizer.Validate();state.SaveSettings(Settings with{Visualizer=visualizer});Spectrum.SetEnabled(visualizer.Enabled);VisualizerChanged();Emit("settings.changed",new{settings=Settings});return Snapshot();
+                case "media.waveform":return desktopState.Waveforms.Read(Text("id",256))??new{levels=Array.Empty<float>()};
+                case "visualizer.settings":var visualizer=p.Deserialize<VisualizerOptions>(Protocol.Json)??throw new CommandFault("visualizer","Некорректные настройки визуализации");visualizer.Validate();state.SaveSettings(Settings with{Visualizer=visualizer});Spectrum.SetEnabled(visualizer.Enabled);desktopState.Waveforms.Configure(visualizer);VisualizerChanged();Emit("settings.changed",new{settings=Settings});return Snapshot();
                 case "audio.get":return await Task.Run(audio.Get);
                 case "audio.set":return await Task.Run(()=>audio.Set(p.TryGetProperty("volume",out var vol)?vol.GetDouble():null,p.TryGetProperty("muted",out var mute)?mute.GetBoolean():null,p.TryGetProperty("microphoneMuted",out var mic)?mic.GetBoolean():null,p.TryGetProperty("sessionId",out var session)?session.GetString():null));
                 case "system.get":return await Task.Run(metrics.Read);

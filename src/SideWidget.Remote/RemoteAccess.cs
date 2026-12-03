@@ -8,7 +8,7 @@ public sealed class RemoteFault(string message) : Exception(message);
 public sealed record RemoteInvite(string Token, DateTimeOffset Expires);
 public sealed record PairStarted(string Id, string Secret, string Code);
 public sealed record PairResult(string Status, string? Token = null, string? DeviceId = null);
-public sealed record RemoteDevice(string Id, string Name, string KeyHash, DateTimeOffset Created, DateTimeOffset LastSeen, RemotePermissions? Permissions = null);
+public sealed record RemoteDevice(string Id, string Name, string KeyHash, DateTimeOffset Created, DateTimeOffset LastSeen, RemotePermissions? Permissions = null, bool HomeTracks = false);
 public sealed record PendingDevice(string Id, string Name, string Code, DateTimeOffset Expires);
 public sealed class RemoteAccess
 {
@@ -105,6 +105,23 @@ public sealed class RemoteAccess
             return devices.Find(d => d.Id == id) is { } device ? device.Permissions ?? RemotePermissions.Legacy : null;
     }
 
+    public bool CanOpenHomeTrack(string id)
+    {
+        lock (gate) return devices.Any(d => d.Id == id && d.Permissions is null && d.HomeTracks);
+    }
+
+    public void SetHomeTracks(string id, bool allowed)
+    {
+        lock (gate)
+        {
+            var index = devices.FindIndex(d => d.Id == id && d.Permissions is null);
+            if (index < 0) throw new RemoteFault("Телефон не подключён к обычному пульту.");
+            var previous = devices[index];
+            devices[index] = previous with { HomeTracks = allowed };
+            try { Save(); } catch { devices[index] = previous; throw; }
+        }
+    }
+
     public void Revoke(string id)
     {
         lock (gate)
@@ -121,7 +138,7 @@ public sealed class RemoteAccess
         lock (gate)
         {
             Prune();
-            return new { devices = devices.Select(d => new { d.Id, d.Name, d.Created, d.LastSeen, permissions = d.Permissions ?? RemotePermissions.Legacy }).ToArray(),
+            return new { devices = devices.Select(d => new { d.Id, d.Name, d.Created, d.LastSeen, permissions = d.Permissions ?? RemotePermissions.Legacy, d.HomeTracks, homeDevice = d.Permissions is null }).ToArray(),
                 pending = pending.Values.Where(p => p.Result.Status == "pending").Select(p => p.Info).ToArray() };
         }
     }

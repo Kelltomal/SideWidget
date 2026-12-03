@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 const source = readFileSync(new URL('./player-page.js', import.meta.url), 'utf8');
 
-function playerFixture() {
+function playerFixture(querySelectorAll = () => []) {
   class Media {
     paused = true;
     ended = false;
@@ -25,12 +25,33 @@ function playerFixture() {
     setActionHandler() {},
   };
   const context = vm.createContext({ HTMLMediaElement: Media, navigator: { mediaSession: session },
-    document: { addEventListener() {}, querySelectorAll: () => [] },
+    document: { addEventListener() {}, querySelectorAll }, setTimeout,
     URL, location: { href: 'https://music.yandex.ru/album/1/track/1' }, crypto: { randomUUID: () => 'page' } });
   vm.runInContext(source, context);
   const request = vm.runInContext('globalThis[Symbol.for("sidewidget.player.v1")]', context);
   return { Media, session, request };
 }
+
+test('popup plays the open track instead of resuming the old player bar track', async () => {
+  let modalClick;
+  let resumedOldTrack = false;
+  const { Media, session, request } = playerFixture(selector => selector.includes('TrackModalControls') ? [{
+    disabled: false, getClientRects: () => [1], getAttribute: () => 'Воспроизведение',
+    click: () => modalClick(),
+  }] : []);
+  const oldTrack = new Media();
+  await oldTrack.play();
+  oldTrack.pause();
+  session.setActionHandler('play', () => { resumedOldTrack = true; });
+  const selectedTrack = new Media();
+  selectedTrack.currentSrc = 'https://storage.example/selected';
+  modalClick = () => queueMicrotask(() => selectedTrack.play());
+
+  const state = await request('state');
+  assert.equal((await request('play', null, state.token)).playing, true);
+  assert.equal(selectedTrack.paused, false);
+  assert.equal(resumedOldTrack, false);
+});
 
 test('reads track details and controls a detached player without exposing its stream URL', async () => {
   const { Media, session, request } = playerFixture();
@@ -46,6 +67,7 @@ test('reads track details and controls a detached player without exposing its st
   assert.equal(state.duration, 240);
   assert.equal(state.volume, 0.6);
   assert.equal(state.capabilities.next, true);
+  assert.equal(await request('track-playing'), true);
   assert.equal(JSON.stringify(state).includes('private=1'), false);
 
   await request('seek', 200, state.token);
@@ -86,6 +108,7 @@ test('disables seeking until track duration is known and ignores short browser a
   session.setActionHandler('seekto', ({ seekTime }) => { position = seekTime; });
 
   const primingState = await request('state');
+  assert.equal(await request('track-playing'), false);
   assert.equal(primingState.duration, null);
   assert.equal(primingState.position, null);
   assert.equal(primingState.capabilities.seek, false);

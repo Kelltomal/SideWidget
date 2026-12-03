@@ -1188,5 +1188,13 @@
   "Корпоративный HTTPS": "Corporate HTTPS",
   "Внутреннее DNS-имя": "Internal DNS name",
   "Отпечаток сертификата Windows": "Windows certificate thumbprint",
-  "Оставьте оба поля пустыми, чтобы использовать сертификат SideWidget и локальный IP.": "Leave both fields empty to use a SideWidget certificate and the local IP address."
+  "Оставьте оба поля пустыми, чтобы использовать сертификат SideWidget и локальный IP.": "Leave both fields empty to use a SideWidget certificate and the local IP address.",
+  "Далее": "Up next",
+  "Добавить в очередь": "Add to queue",
+  "Включить сейчас": "Play now",
+  "Включить сейчас: {track}": "Play now: {track}",
+  "Трек {id}": "Track {id}",
+  "Очередь пуста": "Queue is empty",
+  "Запускаем трек…": "Starting track…",
+  "Трек добавлен в очередь.": "Track added to queue."
 }

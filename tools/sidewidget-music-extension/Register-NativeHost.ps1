@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$SideWidgetExecutable,
     [ValidatePattern('^[a-p]{32}$')][string]$ExtensionId,
-    [ValidateSet('Chrome', 'Edge')][string]$Browser = 'Chrome'
+    [ValidateSet('Chrome', 'Edge', 'Vivaldi')][string]$Browser = 'Chrome'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -31,8 +31,19 @@ $definition = @{
     allowed_origins = @("chrome-extension://$ExtensionId/")
 }
 [IO.File]::WriteAllText($manifest, ($definition | ConvertTo-Json -Compress))
-$vendor = if ($Browser -eq 'Edge') { 'Microsoft\Edge' } else { 'Google\Chrome' }
+$vendor = switch ($Browser) {
+    'Edge' { 'Microsoft\Edge' }
+    'Vivaldi' { 'Vivaldi' }
+    default { 'Google\Chrome' }
+}
 $key = "HKCU:\Software\$vendor\NativeMessagingHosts\com.sidewidget.music"
 New-Item -Path $key -Force | Out-Null
 Set-Item -LiteralPath $key -Value $manifest
+if ($Browser -eq 'Vivaldi') {
+    $chromiumKey = 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.sidewidget.music'
+    if (-not (Test-Path -LiteralPath $chromiumKey)) {
+        New-Item -Path $chromiumKey -Force | Out-Null
+        Set-Item -LiteralPath $chromiumKey -Value $manifest
+    }
+}
 Write-Output "Расширение зарегистрировано для $Browser. Откройте SideWidget и нажмите на значок расширения."

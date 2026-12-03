@@ -3,7 +3,7 @@ import {t} from './i18n';
 import type {AudioState,MediaState} from './types';
 import {invoke,nativeAvailable,Notice,useAction} from './ui';
 
-export type MusicRoom={id:string;name:string;sourceId:string;outputId:string;volumeLimit:number;dnsName?:string|null;certificateThumbprint?:string|null};
+export type MusicRoom={id:string;name:string;sourceId:string;outputId:string;volumeLimit:number;dnsName?:string|null};
 export type RoomPermissions={playback:boolean;volume:boolean;tracks:boolean};
 type FoundRoom={id:string;room:string;url:string};
 const initialPermissions={playback:true,volume:true,tracks:false};
@@ -27,7 +27,6 @@ export function HostMusicRoom({room,onSave,busy}:{room?:MusicRoom|null;onSave:(r
  const [outputId,setOutput]=useState(room?.outputId??'');
  const [percent,setPercent]=useState(room?Math.round(room.volumeLimit*100):70);
  const [dnsName,setDnsName]=useState(room?.dnsName??'');
- const [thumbprint,setThumbprint]=useState(room?.certificateThumbprint??'');
  const [sessions,setSessions]=useState<MediaState['sessions']>([]);
  const [devices,setDevices]=useState<AudioState['devices']>([]);
  const {run,busy:loading,error}=useAction();
@@ -50,13 +49,12 @@ export function HostMusicRoom({room,onSave,busy}:{room?:MusicRoom|null;onSave:(r
   <label>{t("Проигрыватель")}<select value={sourceReady?sourceId:''} onChange={event=>setSource(event.target.value)}><option value="" disabled>{t("Выберите доступный источник")}</option>{sessions.map(session=><option key={session.id} value={session.id}>{session.title||session.source} · {session.artist||session.source}</option>)}</select></label>
   <label>{t("Устройство вывода")}<select value={outputReady?outputId:''} onChange={event=>setOutput(event.target.value)}><option value="" disabled>{t("Выберите колонку")}</option>{devices.map(device=><option key={device.id} value={device.id}>{device.name}</option>)}</select></label>
   <label>{t("Предел громкости, %")}<input type="number" min="1" max="100" value={percent||''} onChange={event=>setPercent(Number(event.target.value))}/></label>
-  <details><summary>{t("Корпоративный HTTPS")}</summary><div className="phone-remote-content">
+  <details><summary>{t("Внутреннее DNS-имя")}</summary><div className="phone-remote-content">
    <label>{t("Внутреннее DNS-имя")}<input value={dnsName} maxLength={251} spellCheck={false} onChange={event=>setDnsName(event.target.value)}/></label>
-   <label>{t("Отпечаток сертификата Windows")}<input value={thumbprint} maxLength={64} spellCheck={false} onChange={event=>setThumbprint(event.target.value)}/></label>
-   <small>{t("Оставьте оба поля пустыми, чтобы использовать сертификат SideWidget и локальный IP.")}</small>
+   <small>{t("Оставьте поле пустым, чтобы использовать локальный IP.")}</small>
   </div></details>
   <div className="actions">
-   <button type="button" disabled={busy||loading||!name.trim()||!sourceReady||!outputReady||percent<1||percent>100||Boolean(dnsName.trim())!==Boolean(thumbprint.trim())} className="primary" onClick={()=>onSave({name:name.trim(),sourceId,outputId,volumeLimit:percent/100,...dnsName.trim()?{dnsName:dnsName.trim(),certificateThumbprint:thumbprint.trim()}: {}})}>{t(room?"Сохранить комнату":"Открыть комнату")}</button>
+   <button type="button" disabled={busy||loading||!name.trim()||!sourceReady||!outputReady||percent<1||percent>100} className="primary" onClick={()=>onSave({name:name.trim(),sourceId,outputId,volumeLimit:percent/100,...dnsName.trim()?{dnsName:dnsName.trim()}: {}})}>{t(room?"Сохранить комнату":"Открыть комнату")}</button>
    <button type="button" disabled={busy||loading} onClick={()=>void refresh()}>{t("Обновить источники и колонки")}</button>
    {room&&<button type="button" disabled={busy} onClick={()=>onSave(null)}>{t("Закрыть комнату")}</button>}
   </div>
@@ -84,7 +82,7 @@ export function JoinMusicRoom(){
    {busy&&!rooms?<p role="status">{t("Ищем комнаты в локальной сети…")}</p>:rooms?.length===0?<p role="status">{t("Комнаты не найдены. Проверьте сеть или введите адрес с ПК-хоста.")}</p>:null}
    {!!rooms?.length&&<ul className="room-list">{rooms.map(room=><li className="remote-device" key={room.id}><div><strong>{room.room}</strong><small>{room.url}</small></div><button type="button" disabled={busy} onClick={()=>void open(room.url)}>{t("Открыть пульт")}</button></li>)}</ul>}
    <form className="phone-remote-content" onSubmit={event=>{event.preventDefault();void open(address.trim());}}>
-    <label>{t("HTTPS-адрес пульта")}<input type="url" spellCheck={false} autoComplete="off" placeholder="https://192.168.1.10:47831/" value={address} onChange={event=>setAddress(event.target.value)}/></label>
+    <label>{t("HTTP-адрес пульта")}<input type="url" spellCheck={false} autoComplete="off" placeholder="http://192.168.1.10:47831/" value={address} onChange={event=>setAddress(event.target.value)}/></label>
     <div className="actions"><button type="submit" disabled={busy||!address.trim()}>{t("Открыть по адресу")}</button></div>
    </form>
    {error&&<Notice error>{error}</Notice>}

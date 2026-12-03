@@ -2,48 +2,87 @@ using System.Buffers.Binary;
 using System.IO.Pipes;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.ComponentModel;
+using System.Diagnostics;
+using Microsoft.Win32;
 using SideWidget.Remote;
 
 namespace SideWidget.App;
 
 sealed class YandexMusicBridge : IDisposable
 {
+    internal const string DesktopSource = MediaAudioProcess.YandexDesktopSource;
     const string PipeName = "SideWidget.YandexMusic.v1";
+    const string VivaldiPipeName = PipeName + ".Vivaldi";
     readonly CancellationTokenSource lifetime = new();
     readonly SemaphoreSlim gate = new(1, 1);
     readonly object pipeGate = new();
-    NamedPipeServerStream? listener;
-    NamedPipeServerStream? connected;
-    TaskCompletionSource<JsonElement>? pending;
+    readonly BrowserChannel chromium = new(PipeName);
+    readonly BrowserChannel vivaldi = new(VivaldiPipeName);
     bool disposed;
+
+    sealed class BrowserChannel(string name)
+    {
+        public readonly string Name = name;
+        public NamedPipeServerStream? Listener, Connected;
+        public TaskCompletionSource<JsonElement>? Pending;
+        public bool SupportsPlayingTab;
+    }
 
     public void Listen()
     {
+        Listen(chromium);
+        Listen(vivaldi);
+    }
+
+    void Listen(BrowserChannel channel)
+    {
         lock (pipeGate)
         {
-            if (disposed || listener is not null) return;
-            var pipe = listener = new NamedPipeServerStream(PipeName, PipeDirection.InOut, 1,
+            if (disposed || channel.Listener is not null) return;
+            var pipe = channel.Listener = new NamedPipeServerStream(channel.Name, PipeDirection.InOut, 1,
                 PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-            _ = Receive(pipe, lifetime.Token);
+            _ = Receive(channel, pipe, lifetime.Token);
         }
     }
 
-    public async Task Play(string url, Func<bool> allowed)
+    public async Task Play(string url, Func<bool> allowed, bool preferDesktop, bool playingOnly = false, bool useVivaldi = false)
     {
         if (!await gate.WaitAsync(0)) throw new RemoteFault("Предыдущий трек ещё запускается.");
+        var channel = useVivaldi ? vivaldi : chromium;
         try
         {
-            try { Listen(); }
+            var track = YandexTrack.Normalize(url);
+            if (preferDesktop && YandexTrack.DesktopUri(track) is { } address && DesktopApplication() is { } application)
+            {
+                bool available = true;
+                try
+                {
+                    await YandexDesktopPlayer.Play(application, address, uri =>
+                    {
+                        available = OpenDesktopUri(uri, allowed);
+                        return available;
+                    }, allowed, lifetime.Token);
+                    return;
+                }
+                catch (RemoteFault) when (!available) { }
+            }
+            try { Listen(channel); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             { throw new RemoteFault("Канал подключения расширения недоступен. Перезапустите SideWidget."); }
             NamedPipeServerStream pipe;
             var result = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
             lock (pipeGate)
             {
-                if (connected is null || disposed)
-                    throw new RemoteFault("Подключите расширение Яндекс Музыки в Chrome или Edge на ПК-хосте.");
-                pipe = connected;
-                pending = result;
+                if (channel.Connected is null || disposed)
+                {
+                    if (useVivaldi) throw new RemoteFault("Подключите расширение SideWidget в Vivaldi.");
+                    throw new RemoteFault("Для приложения Яндекс Музыки нужна полная ссылка с альбомом. Для запуска в браузере подключите расширение Chrome или Edge на ПК.");
+                }
+                if (playingOnly && !channel.SupportsPlayingTab)
+                    throw new RemoteFault("Обновите расширение SideWidget в браузере, в котором играет Яндекс Музыка.");
+                pipe = channel.Connected;
+                channel.Pending = result;
             }
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             deadline.CancelAfter(TimeSpan.FromSeconds(15));
@@ -51,14 +90,12 @@ sealed class YandexMusicBridge : IDisposable
             try
             {
                 if (!allowed()) throw new RemoteFault("Доступ к пульту отозван или пульт выключен.");
-                // Give the browser time to report its local deadline before closing the pipe.
-                var playBefore = DateTimeOffset.UtcNow.AddSeconds(14).ToUnixTimeMilliseconds();
-                await Write(pipe, new { trackUrl = YandexTrack.Normalize(url), playBefore }, deadline.Token);
+                await Write(pipe, new { trackUrl = track, playingOnly }, deadline.Token);
                 answer = await result.Task.WaitAsync(deadline.Token);
             }
             catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException or JsonException)
             {
-                Reset(pipe);
+                Reset(channel, pipe);
                 throw new RemoteFault("Расширение не подтвердило запуск. Проверьте вкладку на ПК-хосте перед повтором.");
             }
             if (!answer.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True)
@@ -68,42 +105,68 @@ sealed class YandexMusicBridge : IDisposable
                 throw new RemoteFault(message is { Length: > 0 and <= 300 } ? message : "Яндекс Музыка не подтвердила запуск.");
             }
         }
-        finally { lock (pipeGate) pending = null; gate.Release(); }
+        finally { lock (pipeGate) channel.Pending = null; gate.Release(); }
     }
 
-    async Task Receive(NamedPipeServerStream pipe, CancellationToken token)
+    static string? DesktopApplication()
+    {
+        using var handler = Registry.ClassesRoot.OpenSubKey(@"yandexmusic\shell\open\command");
+        if (handler?.GetValue(null) is not string command) return null;
+        var application = command.StartsWith('"') ? command.Split('"', 3)[1] : command.Split(' ', 2)[0];
+        return Path.IsPathFullyQualified(application) && File.Exists(application) ? application : null;
+    }
+
+    static bool OpenDesktopUri(Uri address, Func<bool> allowed)
+    {
+        if (!allowed()) throw new RemoteFault("Доступ к пульту отозван или пульт выключен.");
+        try
+        {
+            using var launched = Process.Start(new ProcessStartInfo(address.AbsoluteUri) { UseShellExecute = true });
+            return true;
+        }
+        catch (Win32Exception error) when (error.NativeErrorCode is 2 or 3 or 1155) { return false; }
+        catch (Win32Exception) { throw new RemoteFault("Windows не смогла открыть трек в приложении Яндекс Музыки."); }
+    }
+
+    async Task Receive(BrowserChannel channel, NamedPipeServerStream pipe, CancellationToken token)
     {
         try
         {
             await pipe.WaitForConnectionAsync(token);
             lock (pipeGate)
             {
-                if (!ReferenceEquals(listener, pipe)) return;
-                connected = pipe;
+                if (!ReferenceEquals(channel.Listener, pipe)) return;
+                channel.Connected = pipe;
             }
             while (!token.IsCancellationRequested)
             {
                 var response = await Read(pipe, token);
                 lock (pipeGate)
-                    if (ReferenceEquals(connected, pipe)) pending?.TrySetResult(response);
+                {
+                    if (!ReferenceEquals(channel.Connected, pipe)) continue;
+                    if (response.TryGetProperty("supportsPlayingTab", out var capability) && capability.ValueKind == JsonValueKind.True)
+                        channel.SupportsPlayingTab = true;
+                    else channel.Pending?.TrySetResult(response);
+                }
             }
         }
         catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException or JsonException) { }
-        finally { Reset(pipe); }
+        finally { Reset(channel, pipe); }
     }
 
-    void Reset(NamedPipeServerStream? expected)
+    void Reset(BrowserChannel channel, NamedPipeServerStream? expected)
     {
         lock (pipeGate)
         {
-            if (!ReferenceEquals(listener, expected)) return;
-            listener?.Dispose();
-            listener = null;
-            connected = null;
-            pending?.TrySetCanceled();
+            if (!ReferenceEquals(channel.Listener, expected)) return;
+            channel.Listener?.Dispose();
+            channel.Listener = null;
+            channel.Connected = null;
+            channel.SupportsPlayingTab = false;
+            channel.Pending?.TrySetCanceled();
             if (!disposed)
             {
-                try { Listen(); }
+                try { Listen(channel); }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             }
         }
@@ -115,7 +178,7 @@ sealed class YandexMusicBridge : IDisposable
         const string origin = "chrome-extension://bjnhdfdpjlncmlahjkkhififlacfleic/";
         if (!string.Equals(Path.GetFileName(executable), "SideWidget.App.exe", StringComparison.OrdinalIgnoreCase) ||
             !Directory.Exists(directory)) return;
-        foreach (var browser in new[] { "chrome", "edge" })
+        foreach (var browser in new[] { "chrome", "edge", "vivaldi" })
         {
             var path = Path.Combine(directory, $"com.sidewidget.music.{browser}.json");
             string? temporary = null;
@@ -162,7 +225,8 @@ sealed class YandexMusicBridge : IDisposable
 
     static async Task Relay()
     {
-        using var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+        var name = MediaAudioProcess.IsVivaldiChild() ? VivaldiPipeName : PipeName;
+        using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         await pipe.ConnectAsync(timeout.Token);
         using var input = Console.OpenStandardInput();
@@ -211,7 +275,8 @@ sealed class YandexMusicBridge : IDisposable
             if (disposed) return;
             disposed = true;
             lifetime.Cancel();
-            Reset(listener);
+            Reset(chromium, chromium.Listener);
+            Reset(vivaldi, vivaldi.Listener);
             lifetime.Dispose();
         }
     }

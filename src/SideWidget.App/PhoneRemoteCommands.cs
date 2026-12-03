@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using SideWidget.Core;
 using SideWidget.Remote;
 
@@ -29,30 +30,77 @@ sealed partial class Controller
             phoneRemote = new(Path.Combine(Store.DirectoryPath, "phone-remote"),
                 room => onUi(async () =>
                 {
-                    var playing = await media.Get(room is null ? null : room.ResolveSource);
+                    var playing = (JsonObject)JsonSerializer.SerializeToNode(await media.Get(), Protocol.Json)!;
+                    var sessions = playing["sessions"]!.AsArray();
                     if (room is not null)
-                        return new { media = playing, audio = await Task.Run(() => audio.RemoteOutput(room.OutputId, room.VolumeLimit)) };
-                    var levels = JsonSerializer.SerializeToElement(await Task.Run(audio.Get), Protocol.Json);
-                    return new { media = playing, audio = new { volume = levels.GetProperty("volume"), muted = levels.GetProperty("muted"), available = levels.GetProperty("available") } };
+                    {
+                        var roomSource = room.ResolveSource(sessions.OfType<JsonObject>().Select(session => session["id"]!.GetValue<string>()));
+                        for (var index = sessions.Count - 1; index >= 0; index--)
+                            if (sessions[index]?["id"]?.GetValue<string>() != roomSource) sessions.RemoveAt(index);
+                        playing["available"] = true;
+                        playing["message"] = sessions.Count == 0 ? "Владелец должен выбрать активный проигрыватель на ПК." : null;
+                    }
+                    var players = sessions.OfType<JsonObject>().ToArray();
+                    foreach (var session in players)
+                    {
+                        if (session["id"]?.GetValue<string>() is { } id && desktopState.Waveforms.Read(id) is { } history)
+                            session["waveform"] = JsonSerializer.SerializeToNode(history, Protocol.Json);
+                    }
+                    var levels = await Task.Run(() =>
+                    {
+                        var result = new Dictionary<string, SourceVolume>();
+                        foreach (var group in players.GroupBy(session => session["source"]?.GetValue<string>() ?? "", StringComparer.OrdinalIgnoreCase))
+                        {
+                            if (audio.RemoteSource(group.Key, room?.OutputId, room?.VolumeLimit ?? 1) is not { } level) continue;
+                            foreach (var session in group)
+                                if (session["id"]?.GetValue<string>() is { } id) result[id] = level;
+                        }
+                        return result;
+                    });
+                    return new { media = playing, audio = new { sources = levels, volumeLimit = room?.VolumeLimit } };
                 }),
                 async (request, room) => { await onUi(async () =>
                 {
                     void CheckAccess() { if (request.StillAuthorized?.Invoke() != true) throw new RemoteFault("Доступ к пульту отозван или пульт выключен."); }
-                    void CheckRoomSource(IReadOnlyCollection<string> activeIds)
-                    {
-                        if (room is not null && request.Id != room.ResolveSource(activeIds))
-                            throw new RemoteFault("Эта медиасессия не выбрана владельцем комнаты.");
-                    }
                     CheckAccess();
-                    if (room is not null && (request.Command is "volume" or "mute"))
-                        await Task.Run(() => audio.RemoteOutput(room.OutputId, room.VolumeLimit, request.Volume, request.Muted, request.StillAuthorized));
-                    else if (room is not null && request.Command == "track")
-                        await desktopState.YandexMusic.Play(request.TrackUrl!, request.StillAuthorized!);
-                    else if (request.Command == "volume") await Task.Run(() => { CheckAccess(); return audio.Set(request.Volume, null, null, null); });
-                    else if (request.Command == "mute") await Task.Run(() => { CheckAccess(); return audio.Set(null, request.Muted, null, null); });
-                    else await media.Command(request.Id!, request.Command, request.PositionSeconds, request.StillAuthorized, CheckRoomSource);
+                    if (request.Command is "volume" or "mute")
+                    {
+                        if (room is not null && request.Id is not null && await media.ResolveRoomSource(room.ResolveSource) != request.Id)
+                            throw new RemoteFault("Эта медиасессия не выбрана владельцем комнаты.");
+                        var (found, source) = await media.TrackSource(request.Id ?? room?.SourceId, forLaunch: true);
+                        if (!found || string.IsNullOrEmpty(source))
+                            throw new RemoteFault("Выберите играющий источник, чтобы изменить громкость.");
+                        var level = await Task.Run(() => audio.RemoteSource(source, room?.OutputId, room?.VolumeLimit ?? 1,
+                            request.Volume, request.Muted, request.StillAuthorized));
+                        if (level is null) throw new RemoteFault("Громкость источника недоступна.");
+                    }
+                    else if (request.Command == "track")
+                    {
+                        var useVivaldi = room?.SourceId.StartsWith("Vivaldi.", StringComparison.OrdinalIgnoreCase) == true;
+                        var preferDesktop = room?.SourceId.StartsWith(YandexMusicBridge.DesktopSource + ":", StringComparison.OrdinalIgnoreCase) == true;
+                        if (room is null)
+                        {
+                            var (found, source) = request.PlaybackSource is { } queuedSource
+                                ? (true, queuedSource) : await media.TrackSource(request.Id, forLaunch: true);
+                            if (!found) throw new RemoteFault("Проигрыватель изменился. Обновите состояние пульта и повторите.");
+                            useVivaldi = source?.StartsWith("Vivaldi.", StringComparison.OrdinalIgnoreCase) == true;
+                            preferDesktop = string.IsNullOrEmpty(source) || string.Equals(source, YandexMusicBridge.DesktopSource, StringComparison.OrdinalIgnoreCase);
+                        }
+                        await desktopState.YandexMusic.Play(request.TrackUrl!, request.StillAuthorized!,
+                            preferDesktop, playingOnly: !preferDesktop && request.Id is not null && request.QueueId is null,
+                            useVivaldi: useVivaldi);
+                    }
+                    else if (room is not null && await media.ResolveRoomSource(room.ResolveSource) != request.Id)
+                        throw new RemoteFault("Эта медиасессия не выбрана владельцем комнаты.");
+                    else await media.Command(request.Id!, request.Command, request.PositionSeconds, request.StillAuthorized);
                     return new { };
-                }); }, LanMusicDiscovery.Advertise, LanMusicDiscovery.Find);
+                }); }, LanMusicDiscovery.Advertise, LanMusicDiscovery.Find, async (id, token) =>
+                {
+                    if (await media.ReadWaveformPlayback(id, token, requireUnambiguous: true) is not { } track) return null;
+                    var source = track.Source ?? track.Id[..track.Id.LastIndexOf(':')];
+                    return new(track.Id, source, track.Title, track.Artist, track.Playing, track.Position,
+                        track.Duration, track.Rate, track.Timestamp);
+                });
         }
         catch (Exception error) when (error is IOException or JsonException or RemoteFault or UnauthorizedAccessException)
         { phoneRemoteError = "Настройки пульта недоступны. Данные сохранены; проверьте папку phone-remote. Тип: " + error.GetType().Name; }
@@ -74,13 +122,12 @@ sealed partial class Controller
                     if (!p.GetProperty("enabled").GetBoolean()) return await remote.SetRoom(null);
                     return await remote.SetRoom(new MusicRoom(Guid.NewGuid(), Protocol.Text(p, "name", 60).Trim(),
                         Protocol.Text(p, "sourceId", 256), Protocol.Text(p, "outputId", 4096), p.GetProperty("volumeLimit").GetDouble(),
-                        p.TryGetProperty("dnsName", out _) ? Protocol.Text(p, "dnsName", 251).Trim() : null,
-                        p.TryGetProperty("certificateThumbprint", out _) ? Protocol.Text(p, "certificateThumbprint", 64).Replace(" ", "") : null));
+                        p.TryGetProperty("dnsName", out _) ? Protocol.Text(p, "dnsName", 251).Trim() : null));
                 case "remote.get": return await remote.Info();
                 case "remote.configure":
-                    return await remote.Configure(p.GetProperty("enabled").GetBoolean(), Protocol.Text(p, "adapterId", 256), p.GetProperty("port").GetInt32(), p.GetProperty("setupPort").GetInt32(), p.GetProperty("startup").GetBoolean());
+                    return await remote.Configure(p.GetProperty("enabled").GetBoolean(), Protocol.Text(p, "adapterId", 256), p.GetProperty("port").GetInt32(), p.GetProperty("startup").GetBoolean());
                 case "remote.setup":
-                    return await remote.Setup(Protocol.Text(p, "adapterId", 256), p.GetProperty("port").GetInt32(), p.GetProperty("setupPort").GetInt32(), p.GetProperty("startup").GetBoolean());
+                    return await remote.Setup(Protocol.Text(p, "adapterId", 256), p.GetProperty("port").GetInt32(), p.GetProperty("startup").GetBoolean());
                 case "remote.invite": return await remote.Invite();
                 case "remote.decide":
                     var permissions = p.TryGetProperty("playback", out var playback) ?
@@ -88,6 +135,7 @@ sealed partial class Controller
                     remote.Decide(Protocol.Text(p, "id", 32), p.GetProperty("approved").GetBoolean(), permissions);
                     return await remote.Info();
                 case "remote.revoke": remote.Revoke(Protocol.Text(p, "id", 32)); return await remote.Info();
+                case "remote.tracks": remote.SetHomeTracks(Protocol.Text(p, "id", 32), p.GetProperty("allowed").GetBoolean()); return await remote.Info();
                 default: throw new CommandFault("remote", "Неизвестная команда пульта.");
             }
         }
@@ -96,9 +144,9 @@ sealed partial class Controller
 
     static async Task<Uri> RemotePlayerUri(string value)
     {
-        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme != "https" || uri.Port < 1024 ||
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttp || uri.Port < 1024 ||
             uri.UserInfo.Length != 0 || uri.AbsolutePath != "/" || uri.Query.Length != 0)
-            throw new CommandFault("remote_network", "Введите HTTPS-адрес SideWidget в доступной локальной сети.");
+            throw new CommandFault("remote_network", "Введите HTTP-адрес SideWidget в доступной локальной сети.");
         var adapters = PhoneRemoteService.TrustedAdapters();
         bool IsLocal(System.Net.IPAddress ip) => RemoteNetwork.IsHomeAddress(ip) && adapters.Any(adapter => RemoteNetwork.SameSubnet(ip, adapter));
         if (System.Net.IPAddress.TryParse(uri.Host, out var address) ? IsLocal(address) : await ResolvesLocally(uri.IdnHost, IsLocal))

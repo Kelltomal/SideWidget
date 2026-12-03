@@ -45,7 +45,7 @@
       <input id="volume" type="range" min="0" max="100" value="0" step="1" aria-label="Громкость музыки" disabled>
       <output id="volume-value" for="volume" aria-hidden="true">—</output>
     </section>
-    <details id="link-panel" name="player-tools">
+    <details id="link-panel">
       <summary>Включить по ссылке</summary>
       <form id="link-form">
         <label for="track-url">Ссылка на трек</label>
@@ -55,15 +55,15 @@
         </div>
       </form>
     </details>
-    <details id="room-panel" name="player-tools">
-      <summary>Музыка на другом ПК</summary>
-      <form id="room-form">
-        <label for="room-address">HTTPS-адрес комнаты SideWidget</label>
+    <details>
+      <summary>Пульт в локальной сети</summary>
+      <form id="remote-form">
+        <label for="remote-url">Ссылка пульта SideWidget</label>
         <div class="link-field">
-          <input id="room-address" type="url" autocomplete="off" spellcheck="false" maxlength="512" required>
-          <button type="submit">Открыть пульт</button>
+          <input id="remote-url" type="url" autocomplete="off" spellcheck="false" maxlength="512" placeholder="http://192.168.1.10:47831/" required>
+          <button type="submit">Открыть</button>
         </div>
-        <button id="forget-room" type="button" hidden>Забыть адрес</button>
+        <p id="remote-error" role="alert" hidden></p>
       </form>
     </details>
     <p id="feedback" role="status" hidden></p>

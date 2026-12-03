@@ -4,6 +4,8 @@ using static SideWidget.App.CoreAudioInterop;
 
 namespace SideWidget.App;
 
+internal sealed record SourceVolume(float Volume, bool Muted);
+
 public sealed partial class AudioService : IDisposable
 {
     private readonly object gate = new();
@@ -22,45 +24,68 @@ public sealed partial class AudioService : IDisposable
 
     public object Get() { lock (gate) { ObjectDisposedException.ThrowIf(disposed, this); return Snapshot(); } }
 
-    internal object RemoteOutput(string id, double limit, double? volume = null, bool? muted = null, Func<bool>? allowed = null)
+    internal SourceVolume? RemoteSource(string source, string? outputId, double limit,
+        double? volume = null, bool? muted = null, Func<bool>? allowed = null)
     {
+        if (string.IsNullOrWhiteSpace(source)) return null;
+        using var process = MediaAudioProcess.Find(source);
+        if (process is null) return null;
+        var processes = MediaAudioProcess.Tree(process.Id);
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            var enumerator = CreateEnumerator();
-            IMMDevice? device = null;
+            IMMDeviceEnumerator? enumerator = null;
+            var levels = new List<SourceVolume>();
             try
             {
-                Check(enumerator.GetDevice(id, out device));
-                Check(device.GetState(out var state));
-                if (state != 1) throw new InvalidOperationException("Выбранная колонка недоступна.");
-                var available = false;
-                float? level = null;
-                bool? isMuted = null;
-                WithEndpoint(device, endpoint =>
+                enumerator = CreateEnumerator();
+                if (outputId is not null)
                 {
+                    Check(enumerator.GetDevice(outputId, out var device));
+                    try { ReadDevice(device); }
+                    finally { Release(device); }
+                }
+                else
+                {
+                    Check(enumerator.EnumAudioEndpoints(0, 1, out var devices));
+                    try
+                    {
+                        Check(devices.GetCount(out var count));
+                        for (uint index = 0; index < count; index++)
+                        {
+                            if (devices.Item(index, out var device) < 0) continue;
+                            try { ReadDevice(device); }
+                            finally { Release(device); }
+                        }
+                    }
+                    finally { Release(devices); }
+                }
+            }
+            catch (COMException) when (allowed is null) { }
+            catch (COMException) { throw new InvalidOperationException("Громкость источника недоступна."); }
+            finally { Release(enumerator); }
+            return levels.Count == 0 ? null : new(levels.Max(level => level.Volume), levels.All(level => level.Muted));
+
+            void ReadDevice(IMMDevice device)
+            {
+                VisitSessions(device, (_, session) =>
+                {
+                    if (session.GetState(out var state) < 0 || state == 2 ||
+                        session.GetProcessId(out var pid) != 0 || !processes.Contains((int)pid) || process.HasExited) return;
+                    var simple = (ISimpleAudioVolume)session;
                     if (allowed is not null && !allowed()) throw new InvalidOperationException("Доступ к пульту отозван или пульт выключен.");
                     var context = Guid.Empty;
-                    if (volume is { } value) Check(endpoint.SetMasterVolumeLevelScalar((float)Math.Min(value, limit), ref context));
+                    if (volume is { } value) Check(simple.SetMasterVolume((float)Math.Min(value, limit), ref context));
                     if (muted is { } disable)
                     {
-                        if (!disable)
-                        {
-                            Check(endpoint.GetMasterVolumeLevelScalar(out var current));
-                            if (current > limit) Check(endpoint.SetMasterVolumeLevelScalar((float)limit, ref context));
-                        }
-                        Check(endpoint.SetMute(disable, ref context));
+                        if (!disable && simple.GetMasterVolume(out var before) >= 0 && before > limit)
+                            Check(simple.SetMasterVolume((float)limit, ref context));
+                        Check(simple.SetMute(disable, ref context));
                     }
-                    Check(endpoint.GetMasterVolumeLevelScalar(out var result));
-                    Check(endpoint.GetMute(out var mute));
-                    level = result; isMuted = mute; available = true;
+                    if (simple.GetMasterVolume(out var current) >= 0 && simple.GetMute(out var isMuted) >= 0)
+                        levels.Add(new(current, isMuted));
                 });
-                return new { available, volume = level, muted = isMuted, outputName = DeviceName(device, id), volumeLimit = limit };
             }
-            catch (COMException) when (allowed is null) { return new { available = false, volume = (float?)null, muted = (bool?)null, volumeLimit = limit }; }
-            catch (InvalidOperationException) when (allowed is null) { return new { available = false, volume = (float?)null, muted = (bool?)null, volumeLimit = limit }; }
-            catch (COMException) { throw new InvalidOperationException("Выбранная колонка недоступна."); }
-            finally { Release(device); Release(enumerator); }
         }
     }
 

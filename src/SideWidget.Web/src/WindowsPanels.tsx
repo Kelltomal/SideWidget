@@ -8,6 +8,7 @@ import type {AppShortcut,AudioState,MediaState,Snapshot,SystemState} from './typ
 import type {LocalProps} from './LocalTools';
 import {bytes,CopyButton,Icon,invoke,nativeAvailable,Notice,Panel,speed,timeLabel,useAction} from './ui';
 import './music.css';
+import {MusicRemoteButton} from './PhoneRemoteSettings';
 import {SpectrumGraphic,useAudioSpectrum,VisualizerSettingsPanel} from './AudioVisualization';
 import {ActionMenu,type MenuAction} from './ActionMenu';
 import {PowerScheduleForm} from './PowerSchedule';
@@ -33,7 +34,7 @@ export function Music({expanded,openAudio}:{expanded:boolean;openAudio:()=>void}
   const status=value?.available?t("Сейчас ничего не играет"):error||value?.message?t("Медиаплеер недоступен"):t("Подключаем проигрыватель");
   return <section aria-label={t("Музыка")} className="panel music-idle">
    <Icon name="music" size={18}/><span role="status" title={t(error||value?.message||"")||undefined}>{status}</span>
-   <button className="icon-button" aria-label={t("Все настройки звука")} onClick={openAudio}><Icon name="settings" size={18}/></button>
+   <div className="volume-actions"><MusicRemoteButton/><button className="icon-button" aria-label={t("Все настройки звука")} onClick={openAudio}><Icon name="settings" size={18}/></button></div>
    {actionError&&<Notice error>{actionError}</Notice>}
   </section>;
  }
@@ -97,6 +98,7 @@ export function Audio({expanded,compact=false,openAudio,openSettings}:{expanded:
  if(compact)return <div className="music-audio">
   {value?.volume!=null?<CommitSlider label={t("Общая громкость")} vertical valueBelow value={value.volume} onCommit={volume=>update({volume})} disabled={busy}/>:<div className="volume-unavailable" title={t(error||value?.message||"Получаем громкость…")}><Icon name="soundOff"/><small role="status">{t(error||value?.message||"Получаем громкость…")}</small></div>}
   <div className="volume-actions">
+   {openAudio&&<MusicRemoteButton/>}
    {typeof value?.muted==='boolean'&&<button className="icon-button" disabled={busy} aria-label={value.muted?t("Включить общий звук"):t("Выключить общий звук")} title={value.muted?t("Включить общий звук"):t("Выключить общий звук")} onClick={()=>update({muted:!value.muted})}><Icon name={value.muted?'soundOff':'sound'}/></button>}
    <AudioMixerMenu sessions={value?.sessions??[]} busy={busy} update={update} error={actionError}/>
    {openAudio&&<button className="icon-button" aria-label={t("Все настройки звука")} title={t("Все настройки звука")} onClick={openAudio}><Icon name="settings"/></button>}

@@ -18,14 +18,14 @@ static class PhoneNetworkSetup
         exitCode = 0;
         if (args.Length == 0 || args[0] != Mode) return false;
         exitCode = 64;
-        if (args.Length != 5 || !Guid.TryParse(args[1], out var id) || !int.TryParse(args[2], out var port) ||
-            !int.TryParse(args[3], out var setupPort) || !IPAddress.TryParse(args[4], out var address)) return true;
+        if (args.Length != 4 || !Guid.TryParse(args[1], out var id) || !int.TryParse(args[2], out var port) ||
+            !IPAddress.TryParse(args[3], out var address)) return true;
         if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator)) { exitCode = 5; return true; }
         try
         {
             var candidate = PhoneRemoteService.SetupAdapters().SingleOrDefault(a => Guid.Parse(a.Id) == id && a.Address.Equals(address));
             if (candidate is null) { exitCode = 20; return true; }
-            var plan = PhoneNetworkPlan.Create(candidate.Id, Environment.ProcessPath!, candidate.Address, candidate.Mask, port, setupPort);
+            var plan = PhoneNetworkPlan.Create(candidate.Id, Environment.ProcessPath!, candidate.Address, candidate.Mask, port);
             if (!File.Exists(plan.Application)) { exitCode = 20; return true; }
             exitCode = 30;
             WithNetwork(plan.AdapterId, network =>
@@ -54,7 +54,7 @@ static class PhoneNetworkSetup
         {
             var start = new ProcessStartInfo(LiteInstallation.Launcher) { UseShellExecute = true, Verb = "runas", WorkingDirectory = AppContext.BaseDirectory, WindowStyle = ProcessWindowStyle.Hidden };
             // Every argument is derived from validated GUID, integer or IPv4 values.
-            start.Arguments = string.Join(' ', Mode, plan.AdapterId, plan.Ports.Replace(',', ' '), plan.LocalAddress);
+            start.Arguments = string.Join(' ', Mode, plan.AdapterId, plan.Ports, plan.LocalAddress);
             using var process = Process.Start(start) ?? throw new CommandFault("remote_network", "Windows не запустила настройку сети.");
             await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(2));
             var ready = process.ExitCode == 0 && IsReady(plan);

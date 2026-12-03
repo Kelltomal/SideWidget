@@ -5,6 +5,9 @@ public sealed record RemoteCommand(string RequestId, string Command, string? Id 
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public Func<bool>? StillAuthorized { get; init; }
+    public string? QueueId { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? PlaybackSource { get; init; }
 }
 
 public sealed record RemotePermissions(bool Playback, bool Volume, bool Tracks)
@@ -19,7 +22,7 @@ public sealed record RemotePermissions(bool Playback, bool Volume, bool Tracks)
 }
 
 public sealed record MusicRoom(Guid Id, string Name, string SourceId, string OutputId, double VolumeLimit,
-    string? DnsName = null, string? CertificateThumbprint = null)
+    string? DnsName = null)
 {
     public static bool IsDnsName(string value) => value.Length <= 251 && value.Contains('.') &&
         !value.EndsWith('.') && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-') &&
@@ -51,19 +54,18 @@ public sealed record MusicRoom(Guid Id, string Name, string SourceId, string Out
             string.IsNullOrWhiteSpace(OutputId) || OutputId.Length > 4096 ||
             !double.IsFinite(VolumeLimit) || VolumeLimit is < 0.01 or > 1)
             throw new RemoteFault("Проверьте имя комнаты, источник, устройство вывода и предел громкости.");
-        if ((DnsName is null) != (CertificateThumbprint is null) ||
-            DnsName is not null && (!IsDnsName(DnsName) || CertificateThumbprint is not { Length: 40 } || !CertificateThumbprint.All(Uri.IsHexDigit)))
-            throw new RemoteFault("Укажите DNS-имя комнаты и отпечаток сертификата Windows из 40 шестнадцатеричных символов.");
+        if (DnsName is not null && !IsDnsName(DnsName))
+            throw new RemoteFault("Проверьте внутреннее DNS-имя комнаты.");
     }
 }
 
-public sealed record RemoteConfiguration(int Version = 1, bool Enabled = false, string? AdapterId = null, int Port = 47831, int SetupPort = 47830, MusicRoom? Room = null, bool LanAccess = true)
+public sealed record RemoteConfiguration(int Version = 2, bool Enabled = false, string? AdapterId = null, int Port = 47831, MusicRoom? Room = null)
 {
-    public string SecureOrigin(System.Net.IPAddress address) => $"https://{Room?.DnsName?.ToLowerInvariant() ?? address.ToString()}:{Port}";
+    public string Origin(System.Net.IPAddress address) => $"http://{Room?.DnsName?.ToLowerInvariant() ?? address.ToString()}:{Port}";
     public void Validate()
     {
         Room?.Validate();
-        if (Version != 1 || Port is < 1024 or > 65535 || SetupPort is < 1024 or > 65535 || Port == SetupPort || AdapterId?.Length > 256)
-            throw new RemoteFault("Проверьте сетевой адаптер и разные порты от 1024 до 65535.");
+        if (Version != 2 || Port is < 1024 or > 65535 || AdapterId?.Length > 256)
+            throw new RemoteFault("Проверьте сетевой адаптер и порт от 1024 до 65535.");
     }
 }

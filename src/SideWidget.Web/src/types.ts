@@ -27,10 +27,11 @@ export type Snapshot = {
 };
 export type DisplayDescriptor={id:string;name:string;primary:boolean};
 export type Invoke = <T>(action:string, params?:object)=>Promise<T>;
+export type TrackHistory = {title:string;artist:string;durationSeconds:number;levels:number[]};
 export type MediaSession = {
-  id:string; title:string; artist:string; source:string; playing:boolean;
+  id:string; title:string; artist:string; source:string; appName?:string|null; playing:boolean;
   positionSeconds:number|null; durationSeconds:number|null; canPlay:boolean; canPause:boolean;
-  canPrevious:boolean; canNext:boolean; canSeek:boolean; artwork?:string; artworkKey?:string;
+  canPrevious:boolean; canNext:boolean; canSeek:boolean; artwork?:string; artworkKey?:string; waveform?:TrackHistory;
 };
 export type MediaState = {available:boolean;sessions:MediaSession[];message?:string};
 export type AudioState = {
