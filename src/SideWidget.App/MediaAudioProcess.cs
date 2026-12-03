@@ -7,6 +7,8 @@ using static SideWidget.App.CoreAudioInterop;
 
 namespace SideWidget.App;
 
+internal enum MusicBrowser { Chrome, Edge, Vivaldi }
+
 internal static class MediaAudioProcess
 {
     internal const string YandexDesktopSource = "ru.yandex.desktop.music";
@@ -84,10 +86,18 @@ internal static class MediaAudioProcess
     {
         if (string.IsNullOrWhiteSpace(source)) return null;
         if (source.Equals(YandexDesktopSource, StringComparison.OrdinalIgnoreCase)) return DesktopLanguage.Text("Яндекс Музыка");
+        var browserName = BrowserForSource(source) switch
+        {
+            MusicBrowser.Chrome => "Google Chrome",
+            MusicBrowser.Edge => "Microsoft Edge",
+            MusicBrowser.Vivaldi => "Vivaldi",
+            _ => null
+        };
         try
         {
             var name = RegisteredApp(source).Name;
             if (!string.IsNullOrWhiteSpace(name)) return name;
+            if (browserName is not null) return browserName;
 
             using var process = Find(source);
             if (process is null) return null;
@@ -101,7 +111,7 @@ internal static class MediaAudioProcess
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException)
         {
-            return null;
+            return browserName;
         }
     }
 
@@ -127,18 +137,28 @@ internal static class MediaAudioProcess
         return result;
     }
 
-    internal static bool IsVivaldiChild()
+    internal static MusicBrowser? BrowserForSource(string? source)
+    {
+        var application = source?.Split('.', ':')[0];
+        if (string.Equals(application, "Chrome", StringComparison.OrdinalIgnoreCase)) return MusicBrowser.Chrome;
+        if (string.Equals(application, "Vivaldi", StringComparison.OrdinalIgnoreCase)) return MusicBrowser.Vivaldi;
+        if (string.Equals(application, "MSEdge", StringComparison.OrdinalIgnoreCase) ||
+            source?.StartsWith("Microsoft.MicrosoftEdge", StringComparison.OrdinalIgnoreCase) == true) return MusicBrowser.Edge;
+        return null;
+    }
+
+    internal static MusicBrowser NativeBrowser()
     {
         using var snapshot = CreateToolhelp32Snapshot(2, 0);
-        if (snapshot.IsInvalid) return false;
+        if (snapshot.IsInvalid) return MusicBrowser.Chrome;
         var entry = new ProcessEntry { Size = (uint)Marshal.SizeOf<ProcessEntry>() };
-        if (!Process32FirstW(snapshot, ref entry)) return false;
+        if (!Process32FirstW(snapshot, ref entry)) return MusicBrowser.Chrome;
         var processes = new Dictionary<int, ProcessEntry>();
         do { processes[entry.Id] = entry; } while (Process32NextW(snapshot, ref entry));
         var pid = Environment.ProcessId;
         for (int depth = 0; depth < 5 && processes.TryGetValue(pid, out var process); depth++, pid = process.ParentId)
-            if (string.Equals(process.Executable, "vivaldi.exe", StringComparison.OrdinalIgnoreCase)) return true;
-        return false;
+            if (BrowserForSource(process.Executable) is { } browser) return browser;
+        return MusicBrowser.Chrome;
     }
 
     private static (string? Name, string? Executable) RegisteredApp(string source)

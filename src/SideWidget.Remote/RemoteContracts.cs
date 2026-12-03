@@ -32,19 +32,16 @@ public sealed record MusicRoom(Guid Id, string Name, string SourceId, string Out
     {
         var ids = activeIds.ToArray();
         if (ids.Contains(SourceId, StringComparer.Ordinal)) return SourceId;
-
-        // MediaService builds IDs from the Windows source identity and a transient GUID.
         var app = ApplicationId(SourceId);
         if (app is null) return null;
-        var matches = ids.Where(id => ApplicationId(id) == app).Take(2).ToArray();
+        var matches = ids.Where(id => string.Equals(ApplicationId(id), app, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
         return matches.Length == 1 ? matches[0] : null;
-    }
 
-    private static string? ApplicationId(string id)
-    {
-        var separator = id.LastIndexOf(':');
-        return separator > 0 && Guid.TryParseExact(id.AsSpan(separator + 1), "N", out _)
-            ? id[..separator] : null;
+        static string? ApplicationId(string id)
+        {
+            var separator = id.LastIndexOf(':');
+            return separator > 0 && Guid.TryParseExact(id.AsSpan(separator + 1), "N", out _) ? id[..separator] : null;
+        }
     }
 
     public void Validate()

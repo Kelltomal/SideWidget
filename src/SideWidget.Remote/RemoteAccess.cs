@@ -8,7 +8,9 @@ public sealed class RemoteFault(string message) : Exception(message);
 public sealed record RemoteInvite(string Token, DateTimeOffset Expires);
 public sealed record PairStarted(string Id, string Secret, string Code);
 public sealed record PairResult(string Status, string? Token = null, string? DeviceId = null);
-public sealed record RemoteDevice(string Id, string Name, string KeyHash, DateTimeOffset Created, DateTimeOffset LastSeen, RemotePermissions? Permissions = null, bool HomeTracks = false);
+public sealed record RemoteDevice(string Id, string Name, string KeyHash, DateTimeOffset Created, DateTimeOffset LastSeen,
+    RemotePermissions? Permissions = null, bool HomeTracks = false, RemotePermissions? HomePermissions = null,
+    RemotePermissions? HomeRoomPermissions = null);
 public sealed record PendingDevice(string Id, string Name, string Code, DateTimeOffset Expires);
 public sealed class RemoteAccess
 {
@@ -99,15 +101,32 @@ public sealed class RemoteAccess
         }
     }
 
-    public RemotePermissions? Permissions(string id)
+    public RemotePermissions? Permissions(string id, bool room = true)
     {
         lock (gate)
-            return devices.Find(d => d.Id == id) is { } device ? device.Permissions ?? RemotePermissions.Legacy : null;
+            return devices.Find(d => d.Id == id) is { } device ? Effective(device, room) : null;
     }
 
-    public bool CanOpenHomeTrack(string id)
+    static RemotePermissions? Effective(RemoteDevice device, bool room)
     {
-        lock (gate) return devices.Any(d => d.Id == id && d.Permissions is null && d.HomeTracks);
+        if (room) return device.Permissions ?? device.HomeRoomPermissions ?? RemotePermissions.Legacy;
+        return device.Permissions is null ? device.HomePermissions ?? RemotePermissions.Legacy with { Tracks = device.HomeTracks } : null;
+    }
+
+    public bool CanOpenHomeTrack(string id) => Permissions(id, room: false)?.Tracks == true;
+
+    public void SetPermissions(string id, RemotePermissions permissions, bool room)
+    {
+        lock (gate)
+        {
+            var index = devices.FindIndex(d => d.Id == id && (room || d.Permissions is null));
+            if (index < 0) throw new RemoteFault("Устройство больше не подключено к этому пульту.");
+            var previous = devices[index];
+            devices[index] = !room ? previous with { HomePermissions = permissions, HomeTracks = permissions.Tracks }
+                : previous.Permissions is null ? previous with { HomeRoomPermissions = permissions }
+                : previous with { Permissions = permissions };
+            try { Save(); } catch { devices[index] = previous; throw; }
+        }
     }
 
     public void SetHomeTracks(string id, bool allowed)
@@ -117,7 +136,7 @@ public sealed class RemoteAccess
             var index = devices.FindIndex(d => d.Id == id && d.Permissions is null);
             if (index < 0) throw new RemoteFault("Телефон не подключён к обычному пульту.");
             var previous = devices[index];
-            devices[index] = previous with { HomeTracks = allowed };
+            devices[index] = previous with { HomeTracks = allowed, HomePermissions = Effective(previous, room: false)! with { Tracks = allowed } };
             try { Save(); } catch { devices[index] = previous; throw; }
         }
     }
@@ -133,12 +152,12 @@ public sealed class RemoteAccess
         }
     }
 
-    public object Info()
+    public object Info(bool room = false)
     {
         lock (gate)
         {
             Prune();
-            return new { devices = devices.Select(d => new { d.Id, d.Name, d.Created, d.LastSeen, permissions = d.Permissions ?? RemotePermissions.Legacy, d.HomeTracks, homeDevice = d.Permissions is null }).ToArray(),
+            return new { devices = devices.Select(d => new { d.Id, d.Name, d.Created, d.LastSeen, permissions = Effective(d, room), d.HomeTracks, homeDevice = d.Permissions is null }).ToArray(),
                 pending = pending.Values.Where(p => p.Result.Status == "pending").Select(p => p.Info).ToArray() };
         }
     }

@@ -11,7 +11,7 @@ const paths={play:'m9 5 11 7-11 7Z',pause:'M8 5v14M16 5v14',previous:'M5 5v14m14
 function Glyph({name,size=24}:{name:keyof typeof paths|'add';size?:number}){return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={name==='add'?'M12 5v14M5 12h14':paths[name]}/></svg>;}
 function time(seconds:number){const n=Math.max(0,Math.floor(seconds));return `${Math.floor(n/60)}:${String(n%60).padStart(2,'0')}`;}
 
-export function RemotePlayer({state,connected,busy,send,selected,onSelect}:{state?:RemoteState;connected:boolean;busy:boolean;send:(body:object)=>void|Promise<boolean>;selected:string;onSelect:(id:string)=>void}){
+export function RemotePlayer({state,connected,busy,send,selected,onSelect,initialTrackUrl=''}:{state?:RemoteState;connected:boolean;busy:boolean;send:(body:object)=>void|Promise<boolean>;selected:string;onSelect:(id:string)=>void;initialTrackUrl?:string}){
  const sessions=state?.media.sessions??[];
  const playing=sessions.filter(session=>session.playing);
  const choices=playing.length>1?playing:sessions;
@@ -24,10 +24,13 @@ export function RemotePlayer({state,connected,busy,send,selected,onSelect}:{stat
  const disabled=!connected||busy;
  const playbackDisabled=disabled||state?.permissions?.playback===false;
  const volumeDisabled=disabled||state?.permissions?.volume===false;
- const [trackUrl,setTrackUrl]=useState('');
+ const [trackUrl,setTrackUrl]=useState(initialTrackUrl);
+ const queueSection=useRef<HTMLElement>(null);
  const action=(command:string,positionSeconds?:number)=>track?send({command,id:track.id,...positionSeconds===undefined?{}:{positionSeconds}}):undefined;
  const source=selected?{id:selected}:{};
  const queue=state?.queue;
+ const canQueue=state?.permissions?.tracks??state?.canOpenTrack;
+ useEffect(()=>{if(initialTrackUrl&&canQueue)queueSection.current?.scrollIntoView?.({block:'center'});},[initialTrackUrl,canQueue]);
  async function addTrack(){
   const entered=trackUrl;
   if(disabled||needsChoice||!entered.trim())return;
@@ -37,8 +40,8 @@ export function RemotePlayer({state,connected,busy,send,selected,onSelect}:{stat
  }
  return <>
   {sessions.length>1||sessions.length>0&&!track
-   ?<label className="source-picker">{t("Проигрыватель")}<select value={track?selected:''} disabled={disabled} onChange={e=>onSelect(e.target.value)}>{!track&&<option value="" disabled>{t("Выберите доступный источник")}</option>}{choices.map(s=><option key={s.id} value={s.id}>{playerName(s)} — {s.title||t("Без названия")}</option>)}</select></label>
-   :track&&<p className="source-picker">{playerName(track)}</p>}
+   ?<label className="source-picker">{t("Проигрыватель")}<select value={track?selected:''} disabled={disabled} onChange={e=>onSelect(e.target.value)}>{!track&&<option value="" disabled>{t("Выберите доступный источник")}</option>}{choices.map(s=><option key={s.id} value={s.id}>{playerName(s)} — {s.tabTitle||s.title||t("Без названия")}</option>)}</select></label>
+   :track&&<p className="source-picker">{playerName(track)}{track.tabTitle&&` — ${track.tabTitle}`}</p>}
   <div className={`remote-art${!connected?' stale':''}`}>{track?.artwork?<img src={track.artwork} alt={t("Обложка альбома")}/>:<Glyph name="music" size={72}/>}</div>
   <div className="remote-track"><h1>{track?.title||(sessions.length?t("Выберите проигрыватель"):state?t("Сейчас ничего не играет"):t("Подключаемся к ПК"))}</h1><p>{track?.artist||(track?t("Исполнитель не указан"):t(state?.media.message||"Откройте Яндекс Музыку на компьютере."))}</p>{!connected&&state&&<p className="stale-note">{t("Последнее полученное состояние")}</p>}</div>
   {track?.positionSeconds!=null&&track.durationSeconds!=null&&track.durationSeconds>0?<RemoteSlider key={JSON.stringify([track.id,track.title,track.artist,track.durationSeconds])} label={t("Позиция воспроизведения")} value={track.positionSeconds} max={track.durationSeconds} step={1} disabled={playbackDisabled||!track.canSeek} commit={v=>action('seek',v)} timeline levels={levels}/>:<p className="remote-time">{track?t("Плеер не передал время трека"):t("Управление появится после запуска музыки")}</p>}
@@ -50,7 +53,7 @@ export function RemotePlayer({state,connected,busy,send,selected,onSelect}:{stat
   <section className="remote-volume" aria-label={volumeLabel}><div className="volume-heading"><h2>{volumeLabel}</h2><button aria-label={audio?.muted?t("Включить звук"):t("Выключить звук")} disabled={volumeDisabled||!audio} onClick={()=>{if(track&&audio)send({command:'mute',id:track.id,muted:!audio.muted});}}><Glyph name={audio?.muted?'mute':'sound'}/></button></div>
    {track&&audio?<RemoteSlider key={track.id} label={volumeLabel} value={audio.volume} max={state?.audio.volumeLimit??1} disabled={volumeDisabled} commit={v=>send({command:'volume',id:track.id,volume:v})}/>:<p>{t("Громкость недоступна")}</p>}
   </section>
-  {(state?.permissions?.tracks??state?.canOpenTrack)&&<section className="remote-volume remote-track-queue" aria-label={t("Далее")}>
+  {canQueue&&<section ref={queueSection} className="remote-volume remote-track-queue" aria-label={t("Далее")}>
    <h2>{t("Далее")}</h2>
    <form className="remote-track-form" onSubmit={event=>{event.preventDefault();void addTrack();}}>
     <label>{t("Ссылка на трек Яндекс Музыки")}<input type="url" inputMode="url" required maxLength={1024} value={trackUrl} disabled={disabled} onChange={event=>setTrackUrl(event.target.value)}/></label>
@@ -65,7 +68,7 @@ export function RemotePlayer({state,connected,busy,send,selected,onSelect}:{stat
    {queue?.startingId&&<p role="status">{t("Запускаем трек…")}</p>}
    {queue?.error&&<p className="remote-error" role="alert">{t(queue.error)}</p>}
   </section>}
-  {state?.canOpenTrack===false&&<p className="source-picker">{t("Разрешите «Запуск треков по ссылке» для этого телефона в SideWidget на ПК.")}</p>}
+  {canQueue===false&&<p className="source-picker">{t("Владелец ПК может разрешить запуск треков в настройках пульта.")}</p>}
  </>;
 }
 
@@ -123,9 +126,12 @@ export function PhoneRemoteApp(){
  const [state,setState]=useState<RemoteState>();const [connected,setConnected]=useState(false);const [busy,setBusy]=useState(false);
  const [error,setError]=useState('');const [commandError,setCommandError]=useState('');const [notice,setNotice]=useState('');const [selected,setSelected]=useState<PlayerSelection>();const [refresh,setRefresh]=useState(0);
  const [pair,setPair]=useState<Pair>();const [name,setName]=useState(t("Мой Android"));const [pairBusy,setPairBusy]=useState(false);
- const [invite]=useState(()=>new URLSearchParams(location.hash.slice(1)).get('invite')||'');
+ const [link]=useState(()=>new URLSearchParams(location.hash.slice(1)));
+ const invite=link.get('invite')||'';
+ const sharedTrack=link.get('track')||'';
+ const initialTrackUrl=/^https:\/\/music\.yandex\.ru\/(?:album\/[0-9]{1,20}\/)?track\/[0-9]{1,20}$/.test(sharedTrack)?sharedTrack:'';
  const revision=useRef(0);const sending=useRef(false);
- useEffect(()=>{if(invite)history.replaceState(null,'',location.pathname+location.search);},[invite]);
+ useEffect(()=>{if(invite||sharedTrack)history.replaceState(null,'',location.pathname+location.search);},[invite,sharedTrack]);
  async function loadConfig(retry=false){
   try{setConfig(await client.request<Config>('/remote/config'));if(retry)setError('');}
   catch(e){setError((e as Error).message);}
@@ -166,7 +172,7 @@ export function PhoneRemoteApp(){
  }
  return <div className="remote-shell"><header className="remote-header"><span className="remote-brand"><Glyph name="music" size={22}/>SideWidget</span><span className="remote-connection" role="status">{authorized?(connected?t("Связь с ПК"):t("Нет связи с ПК")):t("Подключение телефона")}</span></header>
   <main className="remote-main">
-    {authorized?<RemotePlayer state={state} selected={selected?.id??''} onSelect={id=>setSelected(followPlayer(state?.media.sessions??[],{id,manual:true}))} connected={connected} busy={busy} send={send}/>:<div className="remote-pair"><Glyph name="phone" size={44}/><h1>{pair?t("Подтвердите на ПК"):t("Музыка на ПК. Пульт — здесь.")}</h1>
+    {authorized?<RemotePlayer state={state} selected={selected?.id??''} onSelect={id=>setSelected(followPlayer(state?.media.sessions??[],{id,manual:true}))} connected={connected} busy={busy} send={send} initialTrackUrl={initialTrackUrl}/>:<div className="remote-pair"><Glyph name="phone" size={44}/><h1>{pair?t("Подтвердите на ПК"):t("Музыка на ПК. Пульт — здесь.")}</h1>
      {pair?<><p>{t("Сравните код и нажмите «Разрешить» в SideWidget на компьютере.")}</p><strong className="pair-code">{pair.code}</strong><p>{t("Ожидаем подтверждение…")}</p></>:config?.room?<><p>{config.room}</p><label>{t("Имя устройства")}<input autoComplete="off" maxLength={60} placeholder={t("Например, ПК Анны")} value={name===t("Мой Android")?'':name} onChange={e=>setName(e.target.value)}/></label><button className="remote-button" disabled={pairBusy||!name.trim()||name===t("Мой Android")} onClick={()=>void begin()}>{pairBusy?t("Подключаем…"):t("Запросить доступ")}</button></>:invite?<><p>{t("Телефон запомнится после первого подтверждения.")}</p><label>{t("Имя телефона")}<input autoComplete="off" maxLength={60} value={name} onChange={e=>setName(e.target.value)}/></label><button className="remote-button" disabled={pairBusy||!name.trim()} onClick={()=>void begin()}>{pairBusy?t("Подключаем…"):t("Подключить телефон")}</button></>:<><p>{t("Нажмите QR-иконку в карточке музыки SideWidget на ПК. Отсканируйте код или откройте ссылку подключения.")}</p><button onClick={()=>void loadConfig(true)}>{t("Проверить подключение")}</button></>}
     </div>}
     {(commandError||error)&&<p className="remote-error" role="alert">{t(commandError||error)}</p>}{notice&&<p role="status">{notice}</p>}

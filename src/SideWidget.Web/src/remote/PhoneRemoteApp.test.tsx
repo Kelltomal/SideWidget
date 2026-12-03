@@ -5,6 +5,28 @@ import {PhoneRemoteApp,RemotePlayer} from './PhoneRemoteApp';
 import type {RemoteState} from './client';
 const state:RemoteState={media:{available:true,sessions:[{id:'player',title:'Название композиции',artist:'Исполнитель',source:'Yandex Music',playing:true,positionSeconds:30,durationSeconds:180,canPlay:true,canPause:true,canNext:true,canPrevious:true,canSeek:true}]},audio:{sources:{player:{volume:.5,muted:false}}}};
 afterEach(()=>{cleanup();vi.unstubAllGlobals();localStorage.clear();});
+it('receives a track from the extension and waits for confirmation on the paired LAN page',async()=>{
+ const trackUrl='https://music.yandex.ru/album/1/track/2';
+ history.replaceState(null,'','#'+new URLSearchParams({track:trackUrl}));
+ const fetcher=vi.fn(async(path:string,_options?:RequestInit)=>new Response(path==='/api/command'?'{}':
+  JSON.stringify({...state,canOpenTrack:true})));
+ vi.stubGlobal('fetch',fetcher);
+ localStorage.setItem('sidewidget.remote.key','test-key');
+ render(<PhoneRemoteApp/>);
+ const input=await screen.findByLabelText('Ссылка на трек Яндекс Музыки');
+ expect(input).toHaveProperty('value',trackUrl);
+ expect(location.hash).toBe('');
+ expect(fetcher.mock.calls.some(([path])=>path==='/api/command')).toBe(false);
+ fireEvent.click(screen.getByRole('button',{name:'Добавить в очередь'}));
+ const request=fetcher.mock.calls.find(([path])=>path==='/api/command');
+ expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({command:'queue.add',trackUrl});
+});
+it('shows the tab title provided by the remote PC',()=>{
+ const snapshot={...state,media:{...state.media,sessions:[{...state.media.sessions[0],source:'Chrome.test',appName:'Google Chrome',tabTitle:'Плейлист — Яндекс Музыка'}]}};
+ render(<RemotePlayer state={snapshot} connected busy={false} selected="player" onSelect={vi.fn()} send={vi.fn()}/>);
+ expect(screen.getByText('Google Chrome — Плейлист — Яндекс Музыка')).toBeTruthy();
+ expect(screen.getByRole('heading',{name:state.media.sessions[0].title})).toBeTruthy();
+});
 it('keeps the player when Windows replaces its session during the next track',async()=>{
  const previous={...state.media.sessions[0],source:'ru.yandex.desktop.music',appName:'Яндекс Музыка'};
  const next={...previous,id:'new-session',title:'Следующая песня'};

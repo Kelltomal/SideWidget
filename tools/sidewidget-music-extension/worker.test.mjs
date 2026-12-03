@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { controlYandexPage, parseTrack, playTrack } from './playback.mjs';
 import { registerTrackMenus } from './context-menu.mjs';
+import {readPlayer} from './browser-player.mjs';
+import {lanOriginKey, remoteTrackTarget} from './lan-player.mjs';
 
 const track = 'https://music.yandex.ru/album/123/track/456';
 globalThis.MouseEvent ??= Event;
@@ -9,6 +11,7 @@ globalThis.MouseEvent ??= Event;
 test('registers track actions for the page and link contexts without duplicates', () => {
   const entries = new Map();
   const requests = [];
+  const forwarded = [];
   let install;
   let click;
   const browser = {
@@ -19,10 +22,10 @@ test('registers track actions for the page and link contexts without duplicates'
       onClicked: { addListener: listener => { click = listener; } },
     },
   };
-  registerTrackMenus(browser, (url, tabId) => requests.push([url, tabId]));
+  registerTrackMenus(browser, (url, tabId) => requests.push([url, tabId]), (url, tabId) => forwarded.push([url, tabId]));
   install();
   install();
-  const [page, link] = [...entries.values()];
+  const [page, link, remotePage, remoteLink] = [...entries.values()];
   assert.deepEqual(page.contexts, ['page']);
   assert.deepEqual(link.contexts, ['link']);
   assert.ok(page.documentUrlPatterns.includes('https://music.yandex.ru/album/*/track/*'));
@@ -32,7 +35,31 @@ test('registers track actions for the page and link contexts without duplicates'
   click({ menuItemId: link.id, linkUrl: track+'?from=chat', pageUrl: 'https://example.com' }, { id: 9 });
   click({ menuItemId: link.id, pageUrl: track, linkUrl: 'https://music.yandex.ru/artist/123' }, { id: 9 });
   click({ menuItemId: 'unrelated', pageUrl: track }, { id: 9 });
+  click({ menuItemId: remotePage.id, pageUrl: track }, { id: 8 });
+  click({ menuItemId: remoteLink.id, linkUrl: track }, { id: 9 });
   assert.deepEqual(requests, [[track, 8], [track, 9]]);
+  assert.deepEqual(forwarded, [[track, 8], [track, 9]]);
+});
+
+test('LAN handoff sends only the canonical track to the saved host', async () => {
+  const storage = {get: async () => ({[lanOriginKey]:'http://192.168.10.2:47831'})};
+  const target = new URL(await remoteTrackTarget(storage, track+'?from=chat'));
+  assert.equal(target.origin, 'http://192.168.10.2:47831');
+  assert.deepEqual([...new URLSearchParams(target.hash.slice(1))], [['track', track]]);
+  await assert.rejects(() => remoteTrackTarget(storage, 'https://example.test/track/1'));
+  await assert.rejects(() => remoteTrackTarget({get: async () => ({})}, track), /Сначала откройте пульт/);
+});
+
+test('reads the real tab title only from the chosen browser player', async () => {
+  const browser = {
+    tabs: {query: async () => [{id:1,title:'Пауза'}, {id:2,title:'Плейлист — Яндекс Музыка'}]},
+    storage: {session: {get: async () => ({playerTabId:1})}},
+    scripting: {executeScript: async ({target}) => [{result:{ok:true,state:{title:'Трек',playing:target.tabId===2}}}]},
+  };
+  const player = await readPlayer(browser);
+  assert.equal(player.tabId, 2);
+  assert.equal(player.tabTitle, 'Плейлист — Яндекс Музыка');
+  assert.equal(player.title, 'Трек');
 });
 
 test('starts the requested track control instead of the album control', async () => {

@@ -104,7 +104,7 @@ public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, Rem
                     if (state is not null)
                     {
                         if (config.Room is null) state["canOpenTrack"] = access.CanOpenHomeTrack(device);
-                        else state["permissions"] = JsonSerializer.SerializeToNode(access.Permissions(device), new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                        state["permissions"] = JsonSerializer.SerializeToNode(access.Permissions(device, config.Room is not null), new JsonSerializerOptions(JsonSerializerDefaults.Web));
                         if (CanQueue(device)) state["queue"] = JsonSerializer.SerializeToNode(queue.State(CanQueue), new JsonSerializerOptions(JsonSerializerDefaults.Web));
                     }
                     await response.WriteAsJsonAsync(state, context.RequestAborted); return;
@@ -117,7 +117,7 @@ public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, Rem
                     var action = parsed.Command;
                     var needsTrackAccess = action is "track" or "queue.add" or "queue.play";
                     bool MayControl() => Running && access.Authorize(token, config.Room is not null) == device &&
-                        (needsTrackAccess ? CanQueue(device) : config.Room is null || access.Permissions(device)?.Allows(action) == true);
+                        (needsTrackAccess ? CanQueue(device) : access.Permissions(device, config.Room is not null)?.Allows(action) == true);
                     if (!MayControl())
                     {
                         response.StatusCode = 403;

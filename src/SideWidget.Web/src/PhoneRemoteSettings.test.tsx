@@ -53,3 +53,23 @@ it('offers installation and update instructions before the music remote is enabl
  expect(screen.getByText(/Register-NativeHost\.ps1/)).toBeTruthy();
  expect(invoke).not.toHaveBeenCalledWith('remote.extension.download');
 });
+
+it('edits permissions for an already connected room guest',async()=>{
+ const room={id:'room',name:'Офис',sourceId:'player',outputId:'speaker',volumeLimit:.65};
+ const guest={id:'device',name:'Ноутбук',lastSeen:new Date().toISOString(),permissions:{playback:true,volume:true,tracks:false}};
+ const running={...info,enabled:true,running:true,url:'http://192.168.31.29:47831/',room,access:{devices:[guest],pending:[]}};
+ vi.mocked(invoke).mockImplementation(async action=>{
+  if(action==='remote.get')return running;
+  if(action==='remote.permissions')return {...running,access:{devices:[{...guest,permissions:{...guest.permissions,tracks:true}}],pending:[]}};
+  if(action==='media.get')return {sessions:[]};
+  if(action==='audio.get')return {devices:[]};
+ });
+ render(<PhoneRemoteSettings/>);
+ await act(async()=>{const details=document.querySelector('details')!;details.open=true;fireEvent(details,new Event('toggle'));});
+ fireEvent.click(await screen.findByText('Права доступа'));
+ const tracks=screen.getByRole<HTMLInputElement>('checkbox',{name:'Запуск треков по ссылке'});
+ expect(tracks.checked).toBe(false);
+ await act(async()=>fireEvent.click(tracks));
+ expect(invoke).toHaveBeenCalledWith('remote.permissions',{id:'device',playback:true,volume:true,tracks:true});
+ expect(tracks.checked).toBe(true);
+});

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "SideWidget — Яндекс Музыка",
-  "version": "1.2.6",
+  "version": "1.2.7",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArRZORoCaCDmlUjOeNm3aBH6+nrVOO5blOEscHd5EcZCTF/3W4V9E7U5/6857Z89ipHrEvdb4KIQWvNaXjJ0hilO5WXxBxPoFo407VR2RaJU4SRlVocaFYn2nKx9P0Bw51M3ASgVvhvkNrwsxjZihyF9UHuZ+Yhp8A61cPaAr7kkME6F0IVLg+Z9KNZVEjT5V1sLEFjWe3838iFbr8s25pCK5j1euPP4GqS0dJJeW0NtJmFv8MOJxQQBtID7bndvaFicw4JbGmoAeXBz2ACFOOMgJm/EXruDuOLj7DItx3ONCp3p9GuSvA1/JxBVmPb3GP/gU9ug8VeMAl8URx0SqiQIDAQAB",
   "description": "Плеер Яндекс Музыки в браузере и управление музыкой через SideWidget.",
   "permissions": ["alarms", "contextMenus", "nativeMessaging", "scripting", "storage"],

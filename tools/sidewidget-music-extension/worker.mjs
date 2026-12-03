@@ -1,9 +1,23 @@
 import { controlYandexPage, playTrack } from './playback.mjs';
 import { registerTrackMenus } from './context-menu.mjs';
 import { commandPlayer, readPlayer } from './browser-player.mjs';
+import { remoteTrackTarget } from './lan-player.mjs';
 
 let connection;
 let commands = Promise.resolve();
+let tabReportingPort;
+let tabReportRevision = 0;
+
+async function reportTab() {
+  const port = tabReportingPort;
+  if (!port) return;
+  const revision = ++tabReportRevision;
+  try {
+    const {title, artist, tabTitle} = await readPlayer(chrome);
+    if (tabReportingPort !== port || tabReportRevision !== revision) return;
+    port.postMessage({type:'player-tab', tab: title && tabTitle ? { title, artist, tabTitle } : null});
+  } catch {}
+}
 
 function enqueuePlayback(trackUrl, canPlay = () => true, playingOnly = false) {
   return enqueue(async () => {
@@ -38,6 +52,16 @@ registerTrackMenus(chrome, (trackUrl, tabId) => {
     if (result?.ok) await showTrackStatus(tabId, '✓', 'Трек играет в фоновой вкладке');
     else await showTrackStatus(tabId, '!', result?.message || 'Не удалось включить трек.');
   })().catch(() => {});
+}, (trackUrl, tabId) => {
+  void (async () => {
+    try {
+      const url = await remoteTrackTarget(chrome.storage.local, trackUrl);
+      await chrome.tabs.create({url});
+      await showTrackStatus(tabId, '✓', 'Подтвердите добавление трека в пульте SideWidget.');
+    } catch (error) {
+      await showTrackStatus(tabId, '!', error.message);
+    }
+  })().catch(() => {});
 });
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
@@ -64,17 +88,25 @@ function connect() {
   port.onDisconnect.addListener(() => {
     void chrome.runtime.lastError;
     if (connection === port) connection = undefined;
+    if (tabReportingPort === port) tabReportingPort = undefined;
     void chrome.action.setBadgeText({ text: '' });
   });
   port.onMessage.addListener(message => {
     if (message?.ready === true) {
       void chrome.action.setBadgeText({ text: 'ON' });
       port.postMessage({ supportsPlayingTab: true });
+      if (message.reportsTabTitles === true) {
+        tabReportingPort = port;
+        void reportTab();
+      }
       return;
     }
     if (typeof message?.trackUrl !== 'string') return;
     void enqueuePlayback(message.trackUrl, () => connection === port, message.playingOnly === true).then(status => {
-      if (status && connection === port) port.postMessage(status);
+      if (status && connection === port) {
+        port.postMessage(status);
+        void reportTab();
+      }
     }).catch(() => {});
   });
 }
@@ -103,7 +135,12 @@ async function control(tabId, action, expectedUrl, wasAudible = false) {
   return false;
 }
 
-chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === 'sidewidget') connect(); });
+chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === 'sidewidget') { connect(); void reportTab(); } });
+chrome.tabs.onUpdated.addListener((_, change, tab) => {
+  if (tab.url?.startsWith('https://music.yandex.ru/') &&
+      (change.audible !== undefined || change.title !== undefined || change.status === 'complete')) void reportTab();
+});
+chrome.tabs.onRemoved.addListener(() => { void reportTab(); });
 chrome.runtime.onInstalled.addListener(() => { void chrome.alarms.create('sidewidget', { periodInMinutes: 0.5 }); connect(); });
 chrome.runtime.onStartup.addListener(() => { void chrome.alarms.create('sidewidget', { periodInMinutes: 0.5 }); connect(); });
 connect();

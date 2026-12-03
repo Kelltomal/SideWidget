@@ -256,6 +256,16 @@ Check((await client.PostAsJsonAsync("/api/command", new { requestId = Guid.NewGu
     roomCommands.Last().TrackUrl == "https://music.yandex.ru/album/1/track/2", "track command sends canonical URL");
 Check((await client.PostAsJsonAsync("/api/command", new { requestId = Guid.NewGuid(), command = "track", trackUrl = "https://music.yandex.ru.evil.test/track/2" })).StatusCode == HttpStatusCode.BadRequest &&
     roomCommands.Count == 2, "arbitrary URLs never dispatch");
+roomAccess.SetPermissions(roomKey.DeviceId!, new(true, false, false), room: true);
+Check(roomAccess.Authorize(roomKey.Token!) == roomKey.DeviceId, "permission edit preserves the paired token");
+roomState = await client.GetFromJsonAsync<JsonElement>("/api/state");
+Check(roomState.GetProperty("permissions").GetProperty("playback").GetBoolean() &&
+    !roomState.GetProperty("permissions").GetProperty("tracks").GetBoolean(), "connected browser receives edited rights");
+Check((await client.PostAsJsonAsync("/api/command", new { requestId = Guid.NewGuid(), command = "volume", volume = .4 })).StatusCode == HttpStatusCode.Forbidden &&
+    (await SendTrack()).StatusCode == HttpStatusCode.Forbidden, "revoked capabilities are rejected immediately");
+Check((await client.PostAsJsonAsync("/api/command", command)).IsSuccessStatusCode, "newly granted playback works without pairing");
+Check(new RemoteAccess(Path.Combine(directory, "room-devices.json")).Permissions(roomKey.DeviceId!) == new RemotePermissions(true, false, false),
+    "edited rights survive restart");
 await roomServer.DisposeAsync();
 var officeRoom = new MusicRoom(Guid.NewGuid(), "Office", "live-session", "speaker", .65, "music.office.test");
 Reject(() => (officeRoom with { DnsName = "https://music.office.test" }).Validate(), "invalid DNS name rejected");

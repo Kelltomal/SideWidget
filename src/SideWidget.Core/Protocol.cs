@@ -64,6 +64,7 @@ public static class Protocol
             "remote.get" or "remote.invite" or "remote.discovery" or "remote.extension.download"=>[],
             "remote.open"=>["url"],
             "remote.tracks"=>["id","allowed"],
+            "remote.permissions"=>["id","playback","volume","tracks"],
             "media.waveform"=>["id"],
             "remote.room"=>["enabled","name","sourceId","outputId","volumeLimit","dnsName"],
             "remote.configure"=>["enabled","adapterId","port","startup"],

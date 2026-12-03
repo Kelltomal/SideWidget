@@ -33,7 +33,7 @@ export async function readPlayer(browser) {
   const results = await Promise.all(ordered.map(async tab => {
     try {
       const result = await invokePlayer(browser, tab.id, 'state');
-      return result.ok ? { ...result.state, available: true, tabId: tab.id } : null;
+      return result.ok ? { ...result.state, available: true, tabId: tab.id, tabTitle: tab.title?.trim().slice(0, 240) } : null;
     } catch { return null; }
   }));
   return results.find(state => state?.playing) ?? results.find(state => state?.title)

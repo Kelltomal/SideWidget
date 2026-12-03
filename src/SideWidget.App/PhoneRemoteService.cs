@@ -59,7 +59,7 @@ sealed class PhoneRemoteService : IDisposable
         room = config.Room, discoveryError,
         adapters = Adapters(false).Select(a => new { a.Id, a.Name, address = a.Address.ToString() }).ToArray(),
         url = listening is null ? null : config.Origin(listening.Address) + "/",
-        access = access.Info(), message = error,
+        access = access.Info(config.Room is not null), message = error,
         startup = LiteInstallation.Startup().Get()
     };
 
@@ -143,6 +143,17 @@ sealed class PhoneRemoteService : IDisposable
     public void Decide(string id, bool approved, RemotePermissions? permissions) => access.Decide(id, approved, permissions);
     public void Revoke(string id) => access.Revoke(id);
     public void SetHomeTracks(string id, bool allowed) => access.SetHomeTracks(id, allowed);
+    public async Task<object> SetPermissions(string id, RemotePermissions permissions)
+    {
+        await gate.WaitAsync();
+        try
+        {
+            if (disposed) throw new ObjectDisposedException(nameof(PhoneRemoteService));
+            access.SetPermissions(id, permissions, config.Room is not null);
+            return InfoUnsafe();
+        }
+        finally { gate.Release(); }
+    }
 
     async Task Refresh()
     {

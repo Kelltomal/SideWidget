@@ -2,10 +2,10 @@ import {t,locale} from './i18n';
 import {useEffect,useId,useRef,useState} from 'react';
 import QRCode from 'qrcode';
 import {CopyButton,Icon,invoke,nativeAvailable,Notice,useAction} from './ui';
-import {HostMusicRoom,JoinMusicRoom,RoomApproval,type MusicRoom,type RoomPermissions} from './LanMusicRoom';
+import {DevicePermissions,HostMusicRoom,JoinMusicRoom,RoomApproval,type MusicRoom,type RoomPermissions} from './LanMusicRoom';
 import './phone-remote-settings.css';
 
-type RemoteInfo={enabled:boolean;running:boolean;adapterId?:string;port:number;adapters:{id:string;name:string;address:string}[];url?:string;room?:MusicRoom|null;discoveryError?:string;message?:string;startup:{enabled:boolean;message?:string};access:{devices:{id:string;name:string;lastSeen:string;homeDevice?:boolean;homeTracks?:boolean}[];pending:{id:string;name:string;code:string}[]}};
+type RemoteInfo={enabled:boolean;running:boolean;adapterId?:string;port:number;adapters:{id:string;name:string;address:string}[];url?:string;room?:MusicRoom|null;discoveryError?:string;message?:string;startup:{enabled:boolean;message?:string};access:{devices:{id:string;name:string;lastSeen:string;permissions?:RoomPermissions|null}[];pending:{id:string;name:string;code:string}[]}};
 type Invitation={url:string;expires:string};
 
 export function MusicRemoteButton(){
@@ -64,8 +64,8 @@ function PhoneRemoteControls({active,quick=false,hidden=false}:{active:boolean;q
  async function saveRoom(room:Omit<MusicRoom,'id'>|null){await run(async()=>{accept(await invoke<RemoteInfo>('remote.room',{enabled:!!room,...room}));setInvite(undefined);});}
  async function enableConfiguredNetwork(){await run(async()=>{const next=await invoke<RemoteInfo>('remote.configure',{enabled:true,adapterId:adapter,port,startup});accept(next,true);if(next.running)await requestInvite();});}
  async function revoke(id:string){await run(async()=>accept(await invoke<RemoteInfo>('remote.revoke',{id})));}
- async function setHomeTracks(id:string,allowed:boolean){
-  await run(async()=>accept(await invoke<RemoteInfo>('remote.tracks',{id,allowed})));
+ async function setPermissions(id:string,permissions:RoomPermissions){
+  await run(async()=>accept(await invoke<RemoteInfo>('remote.permissions',{id,...permissions})));
  }
  const expired=invite&&new Date(invite.expires).getTime()<=now;
  const extension=<>
@@ -119,11 +119,11 @@ function PhoneRemoteControls({active,quick=false,hidden=false}:{active:boolean;q
      {!quick&&<small>{t("VPN не меняет выбранный адаптер. Если его kill switch блокирует домашнюю сеть, разрешите LAN в VPN. В Windows Firewall разрешите SideWidget только для частной сети.")}</small>}
     </>}
     {info.access.pending.map(p=><div className="remote-device" key={p.id}><strong>{p.name}</strong><p>{t(info.room?"Сверьте код на устройстве:":"Сверьте код на телефоне:")} <b className="remote-pair-code">{p.code}</b></p>{info.room?<RoomApproval id={p.id} busy={busy} decide={(id,approved,permissions)=>void decide(id,approved,permissions)}/>:<div className="actions"><button type="button" className="primary" disabled={busy} onClick={()=>void decide(p.id,true)}>{t("Разрешить")}</button><button type="button" disabled={busy} onClick={()=>void decide(p.id,false)}>{t("Отклонить")}</button></div>}</div>)}
-    {info.access.devices.length>0&&<h3>{t("Допущенные телефоны")}</h3>}
+    {info.access.devices.length>0&&<h3>{t("Подключённые устройства")}</h3>}
     {info.access.devices.map(d=><div className="remote-device" key={d.id}>
      <div><strong>{d.name}</strong><small>{t("Последняя связь: {time}",{time:new Date(d.lastSeen).toLocaleString(locale())})}</small></div>
      <button type="button" disabled={busy} onClick={()=>void revoke(d.id)}>{t("Отозвать доступ")}</button>
-     {!info.room&&d.homeDevice&&<label className="checkbox"><input type="checkbox" checked={d.homeTracks===true} disabled={busy} onChange={event=>void setHomeTracks(d.id,event.target.checked)}/>{t("Запуск треков по ссылке")}</label>}
+     {d.permissions&&<details className="remote-device-permissions"><summary>{t("Права доступа")}</summary><DevicePermissions permissions={d.permissions} busy={busy} onChange={permissions=>void setPermissions(d.id,permissions)}/></details>}
     </div>)}
     {quick&&info.running&&<details><summary>{t("Настройки сети")}</summary><div className="phone-remote-content">{network}</div></details>}
     {quick&&extension}

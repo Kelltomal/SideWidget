@@ -10,14 +10,20 @@ const initialPermissions={playback:true,volume:true,tracks:false};
 
 export function RoomApproval({id,busy,decide}:{id:string;busy:boolean;decide:(id:string,approved:boolean,permissions?:RoomPermissions)=>void}){
  const [permissions,setPermissions]=useState(initialPermissions);
+ return <>
+  <DevicePermissions permissions={permissions} busy={busy} onChange={setPermissions}/>
+  <div className="actions"><button type="button" className="primary" disabled={busy||!Object.values(permissions).some(Boolean)} onClick={()=>decide(id,true,permissions)}>{t("Разрешить")}</button><button type="button" disabled={busy} onClick={()=>decide(id,false)}>{t("Отклонить")}</button></div>
+ </>;
+}
+
+export function DevicePermissions({permissions,busy,onChange}:{permissions:RoomPermissions;busy:boolean;onChange:(value:RoomPermissions)=>void}){
  function option(key:keyof RoomPermissions,label:string){
-  return <label className="checkbox"><input type="checkbox" checked={permissions[key]} onChange={event=>setPermissions({...permissions,[key]:event.target.checked})}/>{t(label)}</label>;
+  return <label className="checkbox"><input type="checkbox" checked={permissions[key]} disabled={busy} onChange={event=>onChange({...permissions,[key]:event.target.checked})}/>{t(label)}</label>;
  }
  return <>
   {option('playback',"Управление воспроизведением")}
   {option('volume',"Управление громкостью")}
   {option('tracks',"Запуск треков по ссылке")}
-  <div className="actions"><button type="button" className="primary" disabled={busy||!Object.values(permissions).some(Boolean)} onClick={()=>decide(id,true,permissions)}>{t("Разрешить")}</button><button type="button" disabled={busy} onClick={()=>decide(id,false)}>{t("Отклонить")}</button></div>
  </>;
 }
 

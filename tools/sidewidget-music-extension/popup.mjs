@@ -1,4 +1,5 @@
 import {installOpticalButtons} from './optical-buttons.mjs';
+import {lanOriginKey, parseLanAddress, remoteTrackTarget} from './lan-player.mjs';
 
 installOpticalButtons();
 
@@ -10,6 +11,8 @@ const play = byId('play-button');
 const mute = byId('mute-button');
 const artworkBox = byId('artwork');
 const editing = new Map();
+const remoteAddress = byId('remote-url');
+const queueOnPc = byId('queue-on-pc');
 let state = {};
 let revision = 0;
 let working = false;
@@ -89,6 +92,7 @@ function render() {
   mute.disabled = volume.disabled;
   setIcon(mute, 'sound-icon', state.muted ? 'muted' : 'sound', state.muted ? 'Включить звук' : 'Выключить звук');
   byId('send-track').disabled = working;
+  queueOnPc.disabled = working;
 }
 
 async function refresh() {
@@ -169,19 +173,40 @@ byId('link-form').addEventListener('submit', event => {
   void act({ type: 'player-track', url: byId('track-url').value.trim() });
 });
 
+void chrome.storage.local.get(lanOriginKey).then(saved => {
+  const address = parseLanAddress(saved[lanOriginKey] ?? '');
+  if (!address) return;
+  if (!remoteAddress.value) remoteAddress.value = address.origin + '/';
+  queueOnPc.hidden = false;
+}).catch(() => {});
+
+queueOnPc.addEventListener('click', async () => {
+  const field = byId('track-url');
+  if (!field.reportValidity()) return;
+  try {
+    const url = await remoteTrackTarget(chrome.storage.local, field.value.trim());
+    await chrome.tabs.create({url});
+    message('');
+  } catch (error) {
+    message(error.message || 'Не удалось открыть пульт.', true);
+  }
+});
+
 byId('remote-form').addEventListener('submit', async event => {
   event.preventDefault();
   const error = byId('remote-error');
   error.hidden = true;
-  const url = URL.parse(byId('remote-url').value);
-  if (url?.protocol !== 'http:' || Number(url.port) < 1024 || url.username || url.password ||
-      url.pathname !== '/' || url.search || (url.hash && !url.hash.startsWith('#invite='))) {
+  const url = parseLanAddress(remoteAddress.value);
+  if (!url) {
     error.textContent = 'Вставьте HTTP-ссылку из окна подключений SideWidget.';
     error.hidden = false;
     return;
   }
   try {
     await chrome.tabs.create({ url: url.href });
+    await chrome.storage.local.set({[lanOriginKey]: url.origin});
+    remoteAddress.value = url.origin + '/';
+    queueOnPc.hidden = false;
   } catch {
     error.textContent = 'Chrome не смог открыть пульт. Попробуйте ещё раз.';
     error.hidden = false;
