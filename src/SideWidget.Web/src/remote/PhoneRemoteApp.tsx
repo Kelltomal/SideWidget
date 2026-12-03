@@ -48,7 +48,7 @@ export function RemotePlayer({state,connected,busy,send,selected,onSelect}:{stat
    <button aria-label={t("Следующая композиция")} disabled={playbackDisabled||!track?.canNext} onClick={()=>action('next')}><Glyph name="next"/></button>
   </div>
   <section className="remote-volume" aria-label={volumeLabel}><div className="volume-heading"><h2>{volumeLabel}</h2><button aria-label={audio?.muted?t("Включить звук"):t("Выключить звук")} disabled={volumeDisabled||!audio} onClick={()=>{if(track&&audio)send({command:'mute',id:track.id,muted:!audio.muted});}}><Glyph name={audio?.muted?'mute':'sound'}/></button></div>
-   {track&&audio?<RemoteSlider key={track.id} label={volumeLabel} value={audio.volume} max={state?.audio.volumeLimit} disabled={volumeDisabled} commit={v=>send({command:'volume',id:track.id,volume:v})}/>:<p>{t("Громкость недоступна")}</p>}
+   {track&&audio?<RemoteSlider key={track.id} label={volumeLabel} value={audio.volume} max={state?.audio.volumeLimit??1} disabled={volumeDisabled} commit={v=>send({command:'volume',id:track.id,volume:v})}/>:<p>{t("Громкость недоступна")}</p>}
   </section>
   {(state?.permissions?.tracks??state?.canOpenTrack)&&<section className="remote-volume remote-track-queue" aria-label={t("Далее")}>
    <h2>{t("Далее")}</h2>

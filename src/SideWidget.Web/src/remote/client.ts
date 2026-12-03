@@ -1,7 +1,7 @@
 import {t} from '../i18n';
 import type {MediaState} from '../types';
 
-export type RemoteState={media:MediaState;canOpenTrack?:boolean;permissions?:{playback:boolean;volume:boolean;tracks:boolean};audio:{sources?:Record<string,{volume:number;muted:boolean}>;volumeLimit?:number};queue?:{tracks:{id:string;url:string;title?:string|null}[];startingId?:string|null;error?:string|null}};
+export type RemoteState={media:MediaState;canOpenTrack?:boolean;permissions?:{playback:boolean;volume:boolean;tracks:boolean};audio:{sources?:Record<string,{volume:number;muted:boolean}>;volumeLimit?:number|null};queue?:{tracks:{id:string;url:string;title?:string|null}[];startingId?:string|null;error?:string|null}};
 export class RemoteError extends Error {constructor(message:string,public status=0){super(message);}}
 export class RemoteClient {
  private artwork=new Map<string,string>();

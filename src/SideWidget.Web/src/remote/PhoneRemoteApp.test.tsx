@@ -143,3 +143,15 @@ it('commits volume once and cancels an interrupted drag',async()=>{
  await act(async()=>fireEvent.pointerUp(slider));expect(send).toHaveBeenCalledTimes(1);expect(send).toHaveBeenLastCalledWith({command:'volume',id:'player',volume:.7});
  fireEvent.pointerDown(slider);fireEvent.change(slider,{target:{value:'0.9'}});fireEvent.pointerCancel(slider);fireEvent.blur(slider);expect(send).toHaveBeenCalledTimes(1);
 });
+it.each([[null,'1'],[.65,'0.65']])('uses the correct volume range when the server sends %s',async(limit,max)=>{
+ const send=vi.fn();
+ const snapshot:RemoteState=JSON.parse(JSON.stringify({...state,audio:{...state.audio,volumeLimit:limit}}));
+ render(<RemotePlayer state={snapshot} connected busy={false} selected="player" onSelect={vi.fn()} send={send}/>);
+ const slider=screen.getByRole<HTMLInputElement>('slider',{name:'Громкость: Yandex Music'});
+ expect(slider.value).toBe('0.5');
+ expect(slider.max).toBe(max);
+ fireEvent.pointerDown(slider);
+ fireEvent.change(slider,{target:{value:'0.35'}});
+ await act(async()=>fireEvent.pointerUp(slider));
+ expect(send).toHaveBeenCalledWith({command:'volume',id:'player',volume:.35});
+});
