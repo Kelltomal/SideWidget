@@ -107,7 +107,7 @@ sealed partial class Controller
                     if (await media.ReadWaveformPlayback(id, token, requireUnambiguous: true) is not { } track) return null;
                     var source = track.Source ?? track.Id[..track.Id.LastIndexOf(':')];
                     return new(track.Id, source, track.Title, track.Artist, track.Playing, track.Position,
-                        track.Duration, track.Rate, track.Timestamp);
+                        track.Duration, track.Rate, track.Timestamp) { Album = track.Album };
                 });
         }
         catch (Exception error) when (error is IOException or JsonException or RemoteFault or UnauthorizedAccessException)

@@ -165,6 +165,26 @@ httpAccess.Decide(homePair.Id, true);
 var homeDevice = httpAccess.PollPair(homePair.Id, homePair.Secret);
 client.DefaultRequestHeaders.Remove("X-SideWidget-Key");
 client.DefaultRequestHeaders.Add("X-SideWidget-Key", homeDevice.Token);
+using (var catalog = JsonDocument.Parse("""
+    {"result":{"id":9406625,"title":"The Big Bang","volumes":[[
+      {"id":"60698766","title":"Whachadoin?","version":"Boombotz Remix; feat. Spank Rock, M.I.A. & Santigold","durationMs":301960,"artists":[{"name":"N.A.S.A."}]},
+      {"id":"60698771","title":"Whachadoin?","version":"Villains Remix","durationMs":312980,"artists":[{"name":"N.A.S.A."}]},
+      {"id":123,"title":"Another song","artists":[{"name":"N.A.S.A."}]}
+    ]]}}
+    """))
+{
+    const string albumUrl = "https://music.yandex.ru/album/9406625?utm_source=web";
+    var active = new RemotePlayback("live-session", "Vivaldi.test", "Whachadoin?", "N.A.S.A.", true, 5, 302, 1, 0)
+        { Album = "The Big Bang" };
+    Check(YandexTrack.FindAlbumTrack(albumUrl, active, catalog.RootElement) == "https://music.yandex.ru/album/9406625/track/60698766",
+        "album links select the currently playing track and yield its canonical link");
+    Check(YandexTrack.FindAlbumTrack(albumUrl, active with { Duration = 0 }, catalog.RootElement) is null,
+        "an ambiguous remix is not selected when playback duration is unavailable");
+    Check(YandexTrack.FindAlbumTrack(albumUrl, active with { Album = "Different album" }, catalog.RootElement) is null,
+        "an album link does not select a track playing from a different album");
+    Check(YandexTrack.FindAlbumTrack(albumUrl, active with { Playing = false }, catalog.RootElement) is null,
+        "an album link needs an actively playing track");
+}
 var trackUrl = "https://music.yandex.ru/album/1/track/2";
 Task<HttpResponseMessage> SendTrack() => client.PostAsJsonAsync("/api/command", new { requestId = Guid.NewGuid(), command = "track", trackUrl });
 Check(!(await client.GetFromJsonAsync<JsonElement>("/api/state")).GetProperty("canOpenTrack").GetBoolean(), "home playback links are opt-in");
@@ -175,6 +195,16 @@ Check((await client.GetFromJsonAsync<JsonElement>("/api/state")).GetProperty("ca
 Check((await SendTrack()).IsSuccessStatusCode && commands.Last().TrackUrl == trackUrl, "home track command dispatches");
 Check((await client.PostAsJsonAsync("/api/command", new { requestId = Guid.NewGuid(), command = "track", id = "browser-session", trackUrl })).IsSuccessStatusCode &&
     commands.Last().Id == "browser-session", "track command forwards the selected browser session");
+using (var inactiveAlbum = await client.PostAsJsonAsync("/api/command", new
+{
+    requestId = Guid.NewGuid(), command = "queue.add", trackUrl = "https://music.yandex.ru/album/9406625"
+}))
+{
+    var problem = await inactiveAlbum.Content.ReadFromJsonAsync<JsonElement>();
+    Check(inactiveAlbum.StatusCode == HttpStatusCode.BadRequest &&
+        problem.GetProperty("message").GetString() == "Включите трек из этого альбома или вставьте ссылку на трек.",
+        "album links require a current track through the authenticated queue endpoint");
+}
 var beforeQueue = commands.Count;
 Task<HttpResponseMessage> AddTrack(string url) => client.PostAsJsonAsync("/api/command", new { requestId = Guid.NewGuid(), command = "queue.add", trackUrl = url });
 Check((await AddTrack(trackUrl)).IsSuccessStatusCode && commands.Count == beforeQueue, "adding a track does not interrupt playback");

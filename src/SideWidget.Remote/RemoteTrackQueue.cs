@@ -1,7 +1,10 @@
 namespace SideWidget.Remote;
 
 public sealed record RemotePlayback(string Id, string Source, string Title, string Artist, bool Playing,
-    double Position, double Duration, double Rate, long Timestamp);
+    double Position, double Duration, double Rate, long Timestamp)
+{
+    public string? Album { get; init; }
+}
 
 sealed class RemoteTrackQueue
 {

@@ -135,13 +135,43 @@ static class YandexDesktopPlayer
                 line.Words[0].BoundingRect.X >= width / 2 &&
                 box.X - line.Words[0].BoundingRect.X is >= 0 and <= 100 &&
                 box.Y - line.Words[0].BoundingRect.Bottom is >= 30 and <= 180 &&
-                title.StartsWith(line.Text + " ", StringComparison.OrdinalIgnoreCase));
+                MatchesHeading(title, line.Text, result.Lines
+                    .Where(artist => Math.Abs(artist.Words[0].BoundingRect.X - line.Words[0].BoundingRect.X) <= 16 &&
+                        artist.Words[0].BoundingRect.Y > line.Words[0].BoundingRect.Y &&
+                        artist.Words[0].BoundingRect.Bottom < box.Y)
+                    .OrderByDescending(artist => artist.Words[0].BoundingRect.Bottom)
+                    .FirstOrDefault()?.Text));
             if (!heading) continue;
             if (match is not null) return null;
             match = new Native.Point { X = (int)(box.X + box.Width / 2), Y = (int)(box.Y + box.Height / 2) };
         }
         return match;
     }
+
+    static bool MatchesHeading(string caption, string heading, string? artist)
+    {
+        if (caption.StartsWith(heading + " ", StringComparison.OrdinalIgnoreCase)) return true;
+
+        // The card can show the remix/featured credits after the base title. The window caption omits them.
+        const string suffix = " слушать онлайн на Яндекс Музыке";
+        if (string.IsNullOrWhiteSpace(artist) || !caption.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            return false;
+        var identity = LettersAndDigits(caption[..^suffix.Length]);
+        var artistKey = LettersAndDigits(artist);
+        if (artistKey.Length == 0 || identity.Length <= artistKey.Length ||
+            !identity.EndsWith(artistKey, StringComparison.OrdinalIgnoreCase))
+            return false;
+        var titleKey = identity[..^artistKey.Length];
+        for (var index = heading.IndexOf(' '); index >= 0; index = heading.IndexOf(' ', index + 1))
+        {
+            var prefix = LettersAndDigits(heading[..index]);
+            if (string.Equals(prefix, titleKey, StringComparison.OrdinalIgnoreCase)) return true;
+            if (prefix.Length >= titleKey.Length) break;
+        }
+        return string.Equals(LettersAndDigits(heading), titleKey, StringComparison.OrdinalIgnoreCase);
+    }
+
+    static string LettersAndDigits(string value) => string.Concat(value.Where(char.IsLetterOrDigit));
 
     static async Task<bool> IsPlaying(GlobalSystemMediaTransportControlsSessionManager manager, string caption, CancellationToken token)
     {

@@ -133,6 +133,19 @@ public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, Rem
                         if (requests.Count >= 2048) { response.StatusCode = 429; return; }
                         requests.Add(key, DateTimeOffset.UtcNow);
                     }
+                    if (parsed.TrackUrl is { } albumUrl && YandexTrack.AlbumId(albumUrl) is { } albumId)
+                    {
+                        var active = readPlayback is null ? null :
+                            await readPlayback(config.Room?.SourceId ?? parsed.Id, context.RequestAborted);
+                        if (active is not { Playing: true })
+                            throw new RemoteFault("Включите трек из этого альбома или вставьте ссылку на трек.");
+                        parsed = parsed with
+                        {
+                            Id = config.Room?.SourceId ?? active.Id,
+                            TrackUrl = await YandexTrack.ResolveAlbum(albumUrl, albumId, active, context.RequestAborted)
+                        };
+                        if (!MayControl()) throw new RemoteFault("Доступ к очереди отозван.");
+                    }
                     if (action == "queue.add")
                     {
                         if (!MayControl()) throw new RemoteFault("Доступ к очереди отозван.");
@@ -325,7 +338,7 @@ public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, Rem
         }
         return new(requestId, action, id, Number("positionSeconds", TimeSpan.MaxValue.TotalSeconds / 2), Number("volume", 1),
             fields.Contains("muted") ? data.GetProperty("muted").GetBoolean() : null,
-            action is "track" or "queue.add" ? YandexTrack.Normalize(Text(data, "trackUrl", 1024)) : null) { QueueId = queueId };
+            action is "track" or "queue.add" ? YandexTrack.NormalizeLink(Text(data, "trackUrl", 1024)) : null) { QueueId = queueId };
     }
 
     public async ValueTask DisposeAsync()

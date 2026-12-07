@@ -5,7 +5,10 @@ using Windows.Storage.Streams;
 namespace SideWidget.App;
 
 internal sealed record WaveformPlayback(string Id, string Title, string Artist, string? Source, bool Playing,
-    double Position, double Duration, double Rate, long Timestamp);
+    double Position, double Duration, double Rate, long Timestamp)
+{
+    public string? Album { get; init; }
+}
 
 public sealed class MediaService : IDisposable
 {
@@ -43,12 +46,12 @@ public sealed class MediaService : IDisposable
                 TimeSpan.FromMilliseconds(850), token);
             var playback = session.GetPlaybackInfo();
             var (position, duration, rate) = Position(session.GetTimelineProperties(), playback);
-            if (duration <= 0) return null;
+            if (duration <= 0 && !requireUnambiguous) return null;
             var source = session.SourceAppUserModelId;
             var sourceIsUnique = !string.IsNullOrWhiteSpace(source) &&
                 playing.Count(other => string.Equals(other.SourceAppUserModelId, source, StringComparison.OrdinalIgnoreCase)) <= 1;
             return new(SessionId(session), properties.Title, properties.Artist, sourceIsUnique ? source : null,
-                IsPlaying(playback), position, duration, rate, Environment.TickCount64);
+                IsPlaying(playback), position, duration, rate, Environment.TickCount64) { Album = properties.AlbumTitle };
         }
         catch (Exception e) when (e is System.Runtime.InteropServices.COMException or InvalidOperationException or UnauthorizedAccessException)
         { return null; }
