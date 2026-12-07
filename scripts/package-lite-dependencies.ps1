@@ -24,7 +24,7 @@ function Add-Pack($Name, $Files, $Shared = @()) {
     try {
         foreach ($file in $Files) {
             [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-                $zip, $file.Source, $file.Path, [IO.Compression.CompressionLevel]::Fastest)
+                $zip, $file.Source, $file.Path, [IO.Compression.CompressionLevel]::Optimal)
         }
         if ($Shared.Count) {
             $writer = [IO.StreamWriter]::new($zip.CreateEntry('reuse.txt').Open())

@@ -30,7 +30,10 @@ public sealed record GitHubUpdateResult(
     string? ReleaseUrl = null,
     bool HasPortableAsset = false,
     GitHubPortableAsset? PortableAsset = null,
-    DateTimeOffset? RetryAt = null);
+    DateTimeOffset? RetryAt = null)
+{
+    public GitHubPortableAsset? PortableDeltaAsset { get; init; }
+}
 
 public sealed record GitHubPortableAsset(string Tag, string Name, long Size, string Sha256)
 {
@@ -41,6 +44,8 @@ public sealed record GitHubPortableAsset(string Tag, string Name, long Size, str
 
     internal static string ArchiveName(Version version, bool lite) =>
         $"SideWidget-{version}-{(lite ? "lite" : "portable")}-win-x64.zip";
+
+    internal static string PortableDeltaName(Version version) => $"SideWidget-{version}-portable-update-win-x64.zip";
 
     internal static string LegacyArchiveName(Version version) => $"SideWidget-{version}-win-x64.zip";
 }
@@ -175,8 +180,12 @@ public sealed class GitHubUpdates(HttpClient? transport = null)
                 if (!hasPortableAsset)
                     (hasPortableAsset, verified) = FindPortable(release, tag, GitHubPortableAsset.LegacyArchiveName(latest));
             }
+            var delta = lite || verified is null ? null : FindPortable(release, tag, GitHubPortableAsset.PortableDeltaName(latest)).Verified;
             return new(GitHubUpdateStatus.Available, unavailable.CurrentVersion, versionText,
-                $"https://github.com/{Repository}/releases/tag/{tag}", hasPortableAsset, verified);
+                $"https://github.com/{Repository}/releases/tag/{tag}", hasPortableAsset, verified)
+            {
+                PortableDeltaAsset = delta
+            };
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

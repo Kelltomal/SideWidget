@@ -76,6 +76,13 @@ public static class GitHubUpdateChecks
             additionalAsset: liteName)), preferLite: true);
         Check(preferLite.PortableAsset is { Name: liteName, IsLite: true },
             "full with shared prerequisites prefers verified lite");
+        const string deltaName = "SideWidget-0.3.0-portable-update-win-x64.zip";
+        var deltaOffer = await Respond(current, Json(Release("v0.3.0", fullName, digest: "sha256:" + digest,
+            additionalAsset: deltaName)), preferLite: true);
+        Check(deltaOffer.PortableDeltaAsset is { Name: deltaName }, "Portable discovers the verified update ZIP");
+        var liteDeltaOffer = await Respond(current, Json(Release("v0.3.0", liteName, digest: "sha256:" + digest,
+            additionalAsset: deltaName)), lite: true);
+        Check(liteDeltaOffer.PortableDeltaAsset is null, "Lite does not try to reuse a Portable runtime");
         var preferLiteUnverified = await Respond(current, Json(Release("v0.3.0", fullName, digest: "sha256:" + digest,
             additionalAsset: liteName, additionalDigest: "invalid")), preferLite: true);
         Check(preferLiteUnverified.PortableAsset is { Name: fullName, IsLite: false },
@@ -153,6 +160,51 @@ public static class GitHubUpdateChecks
             }
             finally { Directory.Delete(workspace, recursive: true); }
         }
+        try
+        {
+            var app = Path.Combine(workspace, "fixture");
+            Directory.CreateDirectory(app);
+            var baseline = MakePortableFixture(app, workspace, false, out var version);
+            var previous = Path.Combine(workspace, "previous");
+            ZipFile.ExtractToDirectory(baseline, previous);
+            File.WriteAllText(Path.Combine(app, "Web", "index.html"), "Updated application content");
+            DistributionArchive.Prepare(app);
+            var next = DistributionArchive.Create(app, workspace);
+            var nextArchive = Path.Combine(workspace, "full.zip");
+            File.WriteAllBytes(nextArchive, WrapPortableFixture(next, false));
+            var inventory = Path.Combine(workspace, "baseline.json");
+            DistributionArchive.ExportPortableInventory(baseline, inventory);
+            var delta = Path.Combine(workspace, "delta.zip");
+            DistributionArchive.CreatePortableDelta(nextArchive, inventory, delta);
+            using (var updateZip = ZipFile.OpenRead(delta))
+            {
+                Check(updateZip.GetEntry("App/coreclr.dll") is null && updateZip.GetEntry("App/WebView2Runtime/msedge.dll") is null,
+                    "unchanged .NET and browser binaries are omitted from the update ZIP");
+                Check(updateZip.GetEntry("App/Web/index.html") is not null, "changed application files are in the update ZIP");
+            }
+            var bytes = File.ReadAllBytes(delta);
+            using var download = new HttpClient(new Handler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(bytes),
+            })));
+            var updater = new PortableUpdate(download);
+            var asset = new GitHubPortableAsset($"v{version}", $"SideWidget-{version}-portable-update-win-x64.zip", bytes.Length,
+                Convert.ToHexString(SHA256.HashData(bytes)));
+            var versions = Path.Combine(workspace, "versions");
+            var exe = await updater.PrepareDeltaAsync(asset, version, previous, versions, _ => { });
+            var installed = Path.GetDirectoryName(exe)!;
+            Check(File.ReadAllText(Path.Combine(installed, "Web", "index.html")) == "Updated application content" &&
+                File.ReadAllBytes(Path.Combine(installed, "coreclr.dll")).SequenceEqual(File.ReadAllBytes(Path.Combine(previous, "coreclr.dll"))),
+                "update reconstructs a complete independently runnable Portable installation");
+            var oldRuntime = Path.Combine(previous, "coreclr.dll");
+            var corrupt = File.ReadAllBytes(oldRuntime);
+            corrupt[0] ^= 0x40;
+            File.WriteAllBytes(oldRuntime, corrupt);
+            await Reject(() => updater.PrepareDeltaAsync(asset, version, previous, versions, _ => { }),
+                "changed local runtime was reused");
+            Check(Directory.EnumerateFileSystemEntries(versions).Count() == 1, "failed reuse leaves no partial installation");
+        }
+        finally { Directory.Delete(workspace, recursive: true); }
         using var serialized = JsonDocument.Parse(JsonSerializer.Serialize(available));
         Check(serialized.RootElement.GetProperty("Status").GetString() == "available", "serializes the status in lower case");
 
