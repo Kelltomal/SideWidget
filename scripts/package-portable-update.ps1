@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory)][string]$Version
 )
 $ErrorActionPreference = 'Stop'
-if ($Version -notmatch 'Ad+.d+.d+z') { throw 'Invalid release version.' }
+if ($Version -notmatch '\A\d+\.\d+\.\d+\z') { throw 'Invalid release version.' }
 
 $repository = 'Kelltomal/SideWidget'
 $archive = (Get-Item -LiteralPath $PortableArchive).FullName
@@ -19,18 +19,18 @@ $project = Join-Path $root 'tools/SideWidget.Distribution'
 if ($LASTEXITCODE) { throw 'Portable inventory export failed.' }
 $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$repository/releases?per_page=30" -TimeoutSec 20
 $prior = $releases | Where-Object {
-    !$_.draft -and !$_.prerelease -and $_.tag_name -match 'Avd+.d+.d+z' -and
+    !$_.draft -and !$_.prerelease -and $_.tag_name -match '\Av\d+\.\d+\.\d+\z' -and
         [version]$_.tag_name.Substring(1) -lt [version]$Version
 } | Sort-Object { [version]$_.tag_name.Substring(1) } -Descending | Select-Object -First 1
 if (!$prior) { return }
 $old = $prior.tag_name.Substring(1)
 $asset = $prior.assets | Where-Object {
-    $_.name -eq "SideWidget-$old-portable-files.json" -and $_.digest -match 'Asha256:[0-9a-f]{64}z'
+    $_.name -eq "SideWidget-$old-portable-files.json" -and $_.digest -match '\Asha256:[0-9a-f]{64}\z'
 } | Select-Object -First 1
 $extension = '.json'
 if (!$asset) {
     $asset = $prior.assets | Where-Object {
-        $_.name -eq "SideWidget-$old-portable-win-x64.zip" -and $_.digest -match 'Asha256:[0-9a-f]{64}z'
+        $_.name -eq "SideWidget-$old-portable-win-x64.zip" -and $_.digest -match '\Asha256:[0-9a-f]{64}\z'
     } | Select-Object -First 1
     $extension = '.zip'
 }
