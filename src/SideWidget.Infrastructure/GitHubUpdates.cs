@@ -30,7 +30,10 @@ public sealed record GitHubUpdateResult(
     string? ReleaseUrl = null,
     bool HasPortableAsset = false,
     GitHubPortableAsset? PortableAsset = null,
-    DateTimeOffset? RetryAt = null);
+    DateTimeOffset? RetryAt = null)
+{
+    public GitHubPortableAsset? PortableDeltaAsset { get; init; }
+}
 
 public sealed record GitHubPortableAsset(string Tag, string Name, long Size, string Sha256)
 {
@@ -42,7 +45,14 @@ public sealed record GitHubPortableAsset(string Tag, string Name, long Size, str
     internal static string ArchiveName(Version version, bool lite) =>
         $"SideWidget-{version}-{(lite ? "lite" : "portable")}-win-x64.zip";
 
+    internal static string PortableDeltaName(Version version) => $"SideWidget-{version}-portable-update-win-x64.zip";
+
     internal static string LegacyArchiveName(Version version) => $"SideWidget-{version}-win-x64.zip";
+}
+
+public sealed record GitHubMusicExtension(Version Version)
+{
+    public Uri DownloadUrl => new($"https://github.com/Kelltomal/SideWidget/releases/download/music-extension-v{Version}/SideWidget-Music-Extension-{Version}.zip");
 }
 
 public sealed class GitHubUpdates(HttpClient? transport = null)
@@ -60,6 +70,45 @@ public sealed class GitHubUpdates(HttpClient? transport = null)
 
     public Task<GitHubUpdateResult> CheckAsync(Version currentVersion, CancellationToken cancellationToken = default) =>
         CheckAsync(currentVersion, lite: false, cancellationToken);
+
+    public async Task<GitHubMusicExtension?> GetMusicExtensionAsync(CancellationToken cancellationToken = default)
+    {
+        const string prefix = "music-extension-v";
+        const int pageSize = 30;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(8));
+        GitHubMusicExtension? latest = null;
+        for (var page = 1; page <= 10; page++)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get,
+                $"https://api.github.com/repos/{Repository}/releases?per_page={pageSize}&page={page}");
+            request.Headers.UserAgent.ParseAdd("SideWidget");
+            request.Headers.Accept.ParseAdd("application/vnd.github+json");
+            request.Headers.Add("X-GitHub-Api-Version", "2026-03-10");
+            using var response = await (transport ?? PublicClient)
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            await response.Content.LoadIntoBufferAsync(ResponseLimit, deadline.Token).ConfigureAwait(false);
+            using var document = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(deadline.Token).ConfigureAwait(false));
+            if (document.RootElement.ValueKind != JsonValueKind.Array) throw new JsonException();
+            foreach (var release in document.RootElement.EnumerateArray())
+            {
+                if (release.ValueKind != JsonValueKind.Object ||
+                    !release.TryGetProperty("draft", out var draft) || draft.ValueKind != JsonValueKind.False ||
+                    !release.TryGetProperty("prerelease", out var preview) || preview.ValueKind != JsonValueKind.False ||
+                    ReadString(release, "tag_name") is not { Length: > 0 and <= 48 } tag ||
+                    !tag.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                var name = tag[prefix.Length..];
+                if (!Version.TryParse(name, out var version) || version.Build < 0 || version.Revision >= 0 ||
+                    name != version.ToString() || latest is not null && version <= latest.Version ||
+                    !release.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array) continue;
+                if (assets.EnumerateArray().Any(asset => IsUploadedZip(asset, $"SideWidget-Music-Extension-{version}.zip")))
+                    latest = new(version);
+            }
+            if (document.RootElement.GetArrayLength() < pageSize) break;
+        }
+        return latest;
+    }
 
     public async Task<GitHubUpdateResult> CheckAsync(Version currentVersion, bool lite, CancellationToken cancellationToken = default,
         bool preferLite = false, string? accessToken = null)
@@ -131,8 +180,12 @@ public sealed class GitHubUpdates(HttpClient? transport = null)
                 if (!hasPortableAsset)
                     (hasPortableAsset, verified) = FindPortable(release, tag, GitHubPortableAsset.LegacyArchiveName(latest));
             }
+            var delta = lite || verified is null ? null : FindPortable(release, tag, GitHubPortableAsset.PortableDeltaName(latest)).Verified;
             return new(GitHubUpdateStatus.Available, unavailable.CurrentVersion, versionText,
-                $"https://github.com/{Repository}/releases/tag/{tag}", hasPortableAsset, verified);
+                $"https://github.com/{Repository}/releases/tag/{tag}", hasPortableAsset, verified)
+            {
+                PortableDeltaAsset = delta
+            };
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -166,7 +219,7 @@ public sealed class GitHubUpdates(HttpClient? transport = null)
     {
         if (!release.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array)
             return (false, null);
-        var portable = assets.EnumerateArray().FirstOrDefault(asset => IsUploadedPortable(asset, name));
+        var portable = assets.EnumerateArray().FirstOrDefault(asset => IsUploadedZip(asset, name));
         if (portable.ValueKind != JsonValueKind.Object)
             return (false, null);
         var digest = ReadString(portable, "digest");
@@ -176,9 +229,9 @@ public sealed class GitHubUpdates(HttpClient? transport = null)
         return (true, verified);
     }
 
-    static bool IsUploadedPortable(JsonElement asset, string portableName) =>
+    static bool IsUploadedZip(JsonElement asset, string expectedName) =>
         asset.ValueKind == JsonValueKind.Object &&
-        ReadString(asset, "name") == portableName && ReadString(asset, "state") == "uploaded" &&
+        ReadString(asset, "name") == expectedName && ReadString(asset, "state") == "uploaded" &&
         asset.TryGetProperty("size", out var size) && size.ValueKind == JsonValueKind.Number && size.TryGetInt64(out var bytes) && bytes > 0;
 
     static string? ReadString(JsonElement obj, string key)

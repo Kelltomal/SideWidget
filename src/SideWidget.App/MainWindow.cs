@@ -109,6 +109,7 @@ public sealed partial class MainWindow : Window
         controller.ShowFullscreenClock=()=>desktop.ShowFullscreenClock(Monitor().Monitor,currentLightTheme==true);
         root.AllowDrop=true;root.DragOver+=AppDragOver;root.Drop+=AppDrop;
         controller.Emit=(type,data)=>DispatcherQueue.TryEnqueue(()=>{if(!closing)desktop.Emit(this,type,data);});controller.Shell=Shell;controller.Tooltip=SetTooltip;
+        controller.OpenRemotePlayer = ShowRemotePlayer;
         controller.InitializePhoneRemote(work =>
         {
             var completion = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);

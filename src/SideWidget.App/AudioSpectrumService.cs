@@ -4,20 +4,46 @@ using SideWidget.Core;
 
 namespace SideWidget.App;
 
-/// <summary>Default Windows render-endpoint mix only. Never opens a microphone or stores PCM.</summary>
-public sealed class AudioSpectrumService : IDisposable
+/// <summary>Analyses either the default output or a verified media source. PCM stays in memory.</summary>
+public sealed class AudioSpectrumService(bool trackOnly = false) : IDisposable
 {
+    private const int TrackLeaseMilliseconds = 3000;
     private readonly object gate = new();
     private AudioSpectrumFrame latest = new(false, "Визуализация выключена", new float[32], 0, 0);
     private CancellationTokenSource? cancellation;
     private Thread? worker;
     private long generation, sequence;
     private bool disposed, enabled;
+    private string? trackSource;
+    private long trackLeaseUntil;
+    private bool trackCaptureFailed;
 
     // The public array contract remains compatible while callers cannot mutate shared state.
     public AudioSpectrumFrame Latest
     {
         get { var frame = Volatile.Read(ref latest); return frame with { Bands = (float[])frame.Bands.Clone() }; }
+    }
+
+    internal AudioSpectrumFrame ReadTrack(string? source, Func<AudioSpectrumFrame>? readSystemFallback = null)
+    {
+        lock (gate)
+        {
+            if (!trackOnly) throw new InvalidOperationException("Track capture requires a dedicated spectrum service.");
+            if (source != trackSource)
+            {
+                SetEnabled(false);
+                trackSource = source;
+            }
+            if (source is not null)
+            {
+                trackLeaseUntil = Environment.TickCount64 + TrackLeaseMilliseconds;
+                SetEnabled(true);
+                cancellation?.CancelAfter(TrackLeaseMilliseconds);
+            }
+            if (readSystemFallback is not null && (source is null || trackCaptureFailed))
+                return readSystemFallback();
+            return Latest;
+        }
     }
 
     public void SetEnabled(bool enabled)
@@ -35,7 +61,7 @@ public sealed class AudioSpectrumService : IDisposable
                 Publish(new(false, "Визуализация выключена", new float[32], 0, NextSequence()), epoch);
                 return;
             }
-            Publish(new(false, "Подключение к системному звуку", new float[32], 0, NextSequence()), epoch);
+            Publish(new(false, trackOnly ? null : "Подключение к системному звуку", new float[32], 0, NextSequence()), epoch);
             if (worker is null) StartWorker(epoch);
         }
     }
@@ -49,28 +75,36 @@ public sealed class AudioSpectrumService : IDisposable
     private void StartWorker(long epoch)
     {
         var source = cancellation = new CancellationTokenSource();
-        worker = new Thread(() => Run(source, epoch)) { IsBackground = true, Name = "SideWidget system audio spectrum" };
+        var target = trackSource;
+        if (trackOnly) source.CancelAfter((int)Math.Clamp(trackLeaseUntil - Environment.TickCount64, 0, TrackLeaseMilliseconds));
+        worker = new Thread(() => Run(source, epoch, target)) { IsBackground = true, Name = "SideWidget audio spectrum" };
         worker.SetApartmentState(ApartmentState.MTA);
         worker.Start();
     }
 
-    private void Publish(AudioSpectrumFrame frame, long epoch)
+    private void Publish(AudioSpectrumFrame frame, long epoch, bool captureFailed = false)
     {
         // Pair generation check and write atomically with disable; no stale frame can win.
-        lock (gate) if (generation == epoch) Volatile.Write(ref latest, frame);
+        lock (gate)
+        {
+            if (generation != epoch) return;
+            trackCaptureFailed = captureFailed;
+            Volatile.Write(ref latest, frame);
+        }
     }
 
-    private void Run(CancellationTokenSource source, long epoch)
+    private void Run(CancellationTokenSource source, long epoch, string? target)
     {
         var token = source.Token;
         try
         {
             while (!token.IsCancellationRequested)
             {
-                try { Capture(token, epoch); }
-                catch (Exception ex) when (ex is COMException or NotSupportedException or ArgumentException or OverflowException)
+                try { Capture(token, epoch, target); }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
+                catch (Exception ex) when (ex is COMException or NotSupportedException or ArgumentException or OverflowException or TimeoutException or System.ComponentModel.Win32Exception or InvalidOperationException)
                 {
-                    Publish(new(false, "Системный звук недоступен", new float[32], 0, NextSequence()), epoch);
+                    Publish(new(false, trackOnly ? null : "Системный звук недоступен", new float[32], 0, NextSequence()), epoch, captureFailed: trackOnly);
                 }
                 if (token.WaitHandle.WaitOne(1000)) break;
             }
@@ -80,36 +114,49 @@ public sealed class AudioSpectrumService : IDisposable
             lock (gate)
             {
                 source.Dispose(); cancellation = null; worker = null;
+                if (trackOnly && Environment.TickCount64 >= trackLeaseUntil) SetEnabled(false);
                 if (enabled && !disposed) StartWorker(generation);
             }
         }
     }
 
-    private void Capture(CancellationToken token, long epoch)
+    private void Capture(CancellationToken token, long epoch, string? target)
     {
         CoreAudioInterop.IMMDeviceEnumerator? enumerator = null;
         CoreAudioInterop.IMMDevice? device = null;
         ILoopbackAudioClient? client = null;
         ILoopbackCaptureClient? capture = null;
         IntPtr wave = IntPtr.Zero;
+        Process? process = null;
         var started = false;
         try
         {
-            enumerator = CoreAudioInterop.CreateEnumerator();
-            // eRender=0, eMultimedia=1: the Windows default output mix.
-            CoreAudioInterop.Check(enumerator.GetDefaultAudioEndpoint(0, 1, out device));
-            CoreAudioInterop.Check(device.GetId(out var endpointId));
             var audioId = typeof(ILoopbackAudioClient).GUID;
-            CoreAudioInterop.Check(device.Activate(ref audioId, 23, IntPtr.Zero, out var audioObject));
-            client = (ILoopbackAudioClient)audioObject;
-            CoreAudioInterop.Check(client.GetMixFormat(out wave));
+            string? endpointId = null;
+            if (trackOnly)
+            {
+                process = target is null ? null : MediaAudioProcess.Find(target);
+                if (process is null) throw new NotSupportedException();
+                client = (ILoopbackAudioClient)ProcessAudioLoopback.Activate((uint)process.Id, audioId, token);
+                wave = ProcessAudioLoopback.CreatePcmFormat();
+            }
+            else
+            {
+                enumerator = CoreAudioInterop.CreateEnumerator();
+                CoreAudioInterop.Check(enumerator.GetDefaultAudioEndpoint(0, 1, out device));
+                CoreAudioInterop.Check(device.GetId(out endpointId));
+                CoreAudioInterop.Check(device.Activate(ref audioId, 23, IntPtr.Zero, out var audioObject));
+                client = (ILoopbackAudioClient)audioObject;
+                CoreAudioInterop.Check(client.GetMixFormat(out wave));
+            }
             var formatBytes = new byte[18]; Marshal.Copy(wave, formatBytes, 0, 18);
             var extra = BitConverter.ToUInt16(formatBytes, 16);
             if (extra > 256) throw new NotSupportedException("Oversized audio format.");
             Array.Resize(ref formatBytes, 18 + extra); Marshal.Copy(wave, formatBytes, 0, formatBytes.Length);
             var format = AudioPcmFormat.Parse(formatBytes);
             var analyzer = new AudioSpectrumAnalyzer(format);
-            CoreAudioInterop.Check(client.Initialize(0, 0x00020000, 1000000, 0, wave, IntPtr.Zero));
+            const uint loopback = 0x00020000, autoConvertPcm = 0x80000000;
+            CoreAudioInterop.Check(client.Initialize(0, loopback | (trackOnly ? autoConvertPcm : 0), 1000000, 0, wave, IntPtr.Zero));
             var captureId = typeof(ILoopbackCaptureClient).GUID;
             CoreAudioInterop.Check(client.GetService(ref captureId, out var captureObject));
             capture = (ILoopbackCaptureClient)captureObject;
@@ -152,14 +199,18 @@ public sealed class AudioSpectrumService : IDisposable
                 }
                 if (now - lastDeviceCheck >= 1000)
                 {
-                    CoreAudioInterop.IMMDevice? current = null;
-                    try
+                    if (process?.HasExited == true) return;
+                    if (enumerator is not null)
                     {
-                        CoreAudioInterop.Check(enumerator.GetDefaultAudioEndpoint(0, 1, out current));
-                        CoreAudioInterop.Check(current.GetId(out var currentId));
-                        if (currentId != endpointId) return;
+                        CoreAudioInterop.IMMDevice? current = null;
+                        try
+                        {
+                            CoreAudioInterop.Check(enumerator.GetDefaultAudioEndpoint(0, 1, out current));
+                            CoreAudioInterop.Check(current.GetId(out var currentId));
+                            if (currentId != endpointId) return;
+                        }
+                        finally { CoreAudioInterop.Release(current); }
                     }
-                    finally { CoreAudioInterop.Release(current); }
                     lastDeviceCheck = now;
                 }
                 if (token.WaitHandle.WaitOne(10)) break;
@@ -171,6 +222,7 @@ public sealed class AudioSpectrumService : IDisposable
             if (wave != IntPtr.Zero) Marshal.FreeCoTaskMem(wave);
             CoreAudioInterop.Release(capture); CoreAudioInterop.Release(client);
             CoreAudioInterop.Release(device); CoreAudioInterop.Release(enumerator);
+            process?.Dispose();
         }
     }
 

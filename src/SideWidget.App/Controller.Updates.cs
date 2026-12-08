@@ -84,7 +84,7 @@ sealed partial class Controller
     async Task InstallUpdate(string versionText)
     {
         var offer = ValidateOfferedVersion(versionText);
-        if (offer.PortableAsset is not { } asset)
+        if (offer.PortableAsset is null && offer.PortableDeltaAsset is null)
             throw new CommandFault("update_archive", "Откройте релиз на GitHub, чтобы скачать архив.");
         if (Interlocked.Exchange(ref installingUpdate, 1) != 0)
             throw new CommandFault("update_busy", "Обновление уже загружается.");
@@ -92,15 +92,36 @@ sealed partial class Controller
         try
         {
             var progress = BeginUpdate();
-            if (asset.IsLite && !LiteInstallation.IsLite &&
-                !await Task.Run(LiteDependencies.AreAvailable))
-                throw new InvalidDataException("Shared Lite dependencies are unavailable.");
-
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(30));
-            var executable = await portableUpdate.PrepareAsync(asset, Version.Parse(versionText),
-                Path.Combine(Store.DirectoryPath, "Versions"), progress.Report,
-                asset.IsLite, deadline.Token);
-            if (asset.IsLite)
+            var version = Version.Parse(versionText);
+            var versions = Path.Combine(Store.DirectoryPath, "Versions");
+            string? executable = null;
+            if (offer.PortableDeltaAsset is { } delta && !LiteInstallation.IsLite)
+            {
+                try
+                {
+                    executable = await portableUpdate.PrepareDeltaAsync(delta, version, AppContext.BaseDirectory,
+                        versions, progress.Report, deadline.Token);
+                }
+                catch (Exception error) when (offer.PortableAsset is not null &&
+                    !deadline.IsCancellationRequested &&
+                    error is IOException or InvalidDataException or HttpRequestException or UnauthorizedAccessException or
+                        BadImageFormatException or System.Text.Json.JsonException)
+                {
+                    progress.Report(0);
+                }
+            }
+
+            var installingLite = executable is null && offer.PortableAsset?.IsLite == true;
+            if (executable is null)
+            {
+                var asset = offer.PortableAsset ?? throw new InvalidDataException("No full update is available.");
+                if (installingLite && !LiteInstallation.IsLite && !await Task.Run(LiteDependencies.AreAvailable))
+                    throw new InvalidDataException("Shared Lite dependencies are unavailable.");
+                executable = await portableUpdate.PrepareAsync(asset, version, versions, progress.Report,
+                    installingLite, deadline.Token);
+            }
+            if (installingLite)
             {
                 var prepare = new ProcessStartInfo(executable) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(executable)! };
                 prepare.ArgumentList.Add("--install-dependencies");

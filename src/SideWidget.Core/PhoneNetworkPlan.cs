@@ -33,12 +33,12 @@ public sealed record PhoneNetworkPlan(string AdapterId, string Application, stri
         var mask = prefix == 0 ? 0 : uint.MaxValue << (32 - prefix);
         return (packed & mask, prefix);
     }
-    public static PhoneNetworkPlan Create(string adapterId, string application, IPAddress address, IPAddress mask, int port, int setupPort)
+    public static PhoneNetworkPlan Create(string adapterId, string application, IPAddress address, IPAddress mask, int port)
     {
         if (!Guid.TryParse(adapterId, out var id) || !Path.IsPathFullyQualified(application) || application.StartsWith(@"\\") ||
             !string.Equals(Path.GetFileName(application), "SideWidget.App.exe", StringComparison.OrdinalIgnoreCase) ||
             address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork || mask.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork ||
-            port is < 1024 or > 65535 || setupPort is < 1024 or > 65535 || port == setupPort)
+            port is < 1024 or > 65535)
             throw new CommandFault("remote_network", "Некорректные параметры домашней сети.");
         var a = address.GetAddressBytes(); var m = mask.GetAddressBytes();
         if (!(a[0] == 10 || a[0] == 192 && a[1] == 168 || a[0] == 172 && a[1] is >= 16 and <= 31))
@@ -51,6 +51,6 @@ public sealed record PhoneNetworkPlan(string AdapterId, string Application, stri
         }
         if (prefix is < 8 or > 30) throw new CommandFault("remote_network", "Слишком широкая или некорректная домашняя подсеть.");
         var network = new IPAddress(a.Zip(m, (value, subnet) => (byte)(value & subnet)).ToArray());
-        return new(id.ToString(), Path.GetFullPath(application), address.ToString(), network + "/" + prefix, port + "," + setupPort);
+        return new(id.ToString(), Path.GetFullPath(application), address.ToString(), network + "/" + prefix, port.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 }

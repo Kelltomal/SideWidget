@@ -34,13 +34,8 @@ $scratch = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath
 $sourceZip = $null
 $manifestName = 'distribution-files.json'
 try {
-    if (!$Lite) {
-        if ($PayloadArchive) {
-            $sourceArchive = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PayloadArchive)
-        } else {
-            $sourceArchive = Join-Path $scratch.FullName 'SideWidget-payload-win-x64.zip'
-            & (Join-Path $PSScriptRoot 'package.ps1') -ReleaseDirectory $release -OutputArchive $sourceArchive | Out-Null
-        }
+    if ($PayloadArchive) {
+        $sourceArchive = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PayloadArchive)
         if ([string]::Equals($sourceArchive, $archive, [StringComparison]::OrdinalIgnoreCase)) {
             throw 'The source and output archives must use different paths.'
         }
@@ -122,7 +117,7 @@ try {
     }
 
     [void][IO.Directory]::CreateDirectory((Split-Path $archive -Parent))
-    $compression = [IO.Compression.CompressionLevel]::Fastest
+    $compression = [IO.Compression.CompressionLevel]::Optimal
     $zip = [IO.Compression.ZipFile]::Open($temporary, 'Create')
     try {
         [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $launcher, 'SideWidget.exe', $compression)

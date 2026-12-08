@@ -8,7 +8,9 @@ public sealed class RemoteFault(string message) : Exception(message);
 public sealed record RemoteInvite(string Token, DateTimeOffset Expires);
 public sealed record PairStarted(string Id, string Secret, string Code);
 public sealed record PairResult(string Status, string? Token = null, string? DeviceId = null);
-public sealed record RemoteDevice(string Id, string Name, string KeyHash, DateTimeOffset Created, DateTimeOffset LastSeen);
+public sealed record RemoteDevice(string Id, string Name, string KeyHash, DateTimeOffset Created, DateTimeOffset LastSeen,
+    RemotePermissions? Permissions = null, bool HomeTracks = false, RemotePermissions? HomePermissions = null,
+    RemotePermissions? HomeRoomPermissions = null);
 public sealed record PendingDevice(string Id, string Name, string Code, DateTimeOffset Expires);
 public sealed class RemoteAccess
 {
@@ -45,16 +47,16 @@ public sealed class RemoteAccess
         lock (gate) { var token = Key(); inviteHash = Hash(token); inviteExpires = clock().AddMinutes(5); return new(token, inviteExpires); }
     }
 
-    public PairStarted BeginPair(string invite, string name)
+    public PairStarted BeginPair(string invite, string name, bool openRoom = false)
     {
         lock (gate)
         {
             Prune();
-            if (inviteHash is null || clock() >= inviteExpires || !Matches(invite, inviteHash)) throw new RemoteFault("QR недействителен. Создайте новый в SideWidget.");
+            if (!(openRoom && invite.Length == 0) && (inviteHash is null || clock() >= inviteExpires || !Matches(invite, inviteHash))) throw new RemoteFault("QR недействителен. Создайте новый в SideWidget.");
             if (devices.Count >= 8 || pending.Values.Count(p => p.Result.Status == "pending") >= 4) throw new RemoteFault("Лимит телефонов достигнут. Удалите старый пульт на ПК.");
             if (pending.Count >= 16) pending.Remove(pending.First(p => p.Value.Result.Status != "pending").Key);
             if (string.IsNullOrWhiteSpace(name) || name.Length > 60 || name.Any(char.IsControl)) throw new RemoteFault("Укажите имя телефона до 60 символов.");
-            inviteHash = null;
+            if (invite.Length != 0) inviteHash = null;
             var id = Guid.NewGuid().ToString("N"); var secret = Key();
             var code = RandomNumberGenerator.GetInt32(100000, 1000000).ToString();
             pending.Add(id, new(new(id, name.Trim(), code, clock().AddMinutes(5)), Hash(secret)));
@@ -73,7 +75,7 @@ public sealed class RemoteAccess
         }
     }
 
-    public void Decide(string id, bool approved)
+    public void Decide(string id, bool approved, RemotePermissions? permissions = null)
     {
         lock (gate)
         {
@@ -81,21 +83,61 @@ public sealed class RemoteAccess
             if (!pending.TryGetValue(id, out var request) || request.Result.Status != "pending") throw new RemoteFault("Запрос подключения уже завершён.");
             if (!approved) { request.Result = new("denied"); return; }
             if (devices.Count >= 8) throw new RemoteFault("Удалите один из восьми допущенных телефонов.");
-            var token = Key(); var device = new RemoteDevice(Guid.NewGuid().ToString("N"), request.Info.Name, Hash(token), clock(), clock());
+            var token = Key(); var device = new RemoteDevice(Guid.NewGuid().ToString("N"), request.Info.Name, Hash(token), clock(), clock(), permissions);
             devices.Add(device);
             try { Save(); } catch { devices.Remove(device); throw; }
             request.Result = new("approved", token, device.Id);
         }
     }
 
-    public string? Authorize(string token)
+    public string? Authorize(string token, bool room = true)
     {
         lock (gate)
         {
-            var index = devices.FindIndex(d => Matches(token, d.KeyHash));
+            var index = devices.FindIndex(d => (room || d.Permissions is null) && Matches(token, d.KeyHash));
             if (index < 0) return null;
             devices[index] = devices[index] with { LastSeen = clock() };
             return devices[index].Id;
+        }
+    }
+
+    public RemotePermissions? Permissions(string id, bool room = true)
+    {
+        lock (gate)
+            return devices.Find(d => d.Id == id) is { } device ? Effective(device, room) : null;
+    }
+
+    static RemotePermissions? Effective(RemoteDevice device, bool room)
+    {
+        if (room) return device.Permissions ?? device.HomeRoomPermissions ?? RemotePermissions.Legacy;
+        return device.Permissions is null ? device.HomePermissions ?? RemotePermissions.Legacy with { Tracks = device.HomeTracks } : null;
+    }
+
+    public bool CanOpenHomeTrack(string id) => Permissions(id, room: false)?.Tracks == true;
+
+    public void SetPermissions(string id, RemotePermissions permissions, bool room)
+    {
+        lock (gate)
+        {
+            var index = devices.FindIndex(d => d.Id == id && (room || d.Permissions is null));
+            if (index < 0) throw new RemoteFault("Устройство больше не подключено к этому пульту.");
+            var previous = devices[index];
+            devices[index] = !room ? previous with { HomePermissions = permissions, HomeTracks = permissions.Tracks }
+                : previous.Permissions is null ? previous with { HomeRoomPermissions = permissions }
+                : previous with { Permissions = permissions };
+            try { Save(); } catch { devices[index] = previous; throw; }
+        }
+    }
+
+    public void SetHomeTracks(string id, bool allowed)
+    {
+        lock (gate)
+        {
+            var index = devices.FindIndex(d => d.Id == id && d.Permissions is null);
+            if (index < 0) throw new RemoteFault("Телефон не подключён к обычному пульту.");
+            var previous = devices[index];
+            devices[index] = previous with { HomeTracks = allowed, HomePermissions = Effective(previous, room: false)! with { Tracks = allowed } };
+            try { Save(); } catch { devices[index] = previous; throw; }
         }
     }
 
@@ -110,12 +152,12 @@ public sealed class RemoteAccess
         }
     }
 
-    public object Info()
+    public object Info(bool room = false)
     {
         lock (gate)
         {
             Prune();
-            return new { devices = devices.Select(d => new { d.Id, d.Name, d.Created, d.LastSeen }).ToArray(),
+            return new { devices = devices.Select(d => new { d.Id, d.Name, d.Created, d.LastSeen, permissions = Effective(d, room), d.HomeTracks, homeDevice = d.Permissions is null }).ToArray(),
                 pending = pending.Values.Where(p => p.Result.Status == "pending").Select(p => p.Info).ToArray() };
         }
     }

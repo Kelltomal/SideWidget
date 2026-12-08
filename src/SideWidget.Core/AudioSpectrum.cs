@@ -2,7 +2,7 @@ using System.Buffers.Binary;
 
 namespace SideWidget.Core;
 
-public sealed record AudioSpectrumFrame(bool Available, string? Message, float[] Bands, double Rms, long Sequence);
+public sealed record AudioSpectrumFrame(bool Available, string? Message, float[] Bands, double Rms, long Sequence, float Peak = 0);
 
 /// <summary>Uncompressed interleaved WAVEFORMATEX / WAVEFORMATEXTENSIBLE mix format.</summary>
 public sealed record AudioPcmFormat(int SampleRate, int Channels, int BitsPerSample, int BlockAlign, bool FloatingPoint)
@@ -97,10 +97,12 @@ public sealed class AudioSpectrumAnalyzer
     public AudioSpectrumFrame Snapshot(long sequence)
     {
         double energy = 0;
+        var samplePeak = 0f;
         for (var i = 0; i < Size; i++)
         {
             var value = samples[(cursor + i) % Size];
             energy += value * value;
+            samplePeak = Math.Max(samplePeak, Math.Abs(value));
             real[i] = value * (.5 - .5 * Math.Cos(2 * Math.PI * i / (Size - 1)));
             imaginary[i] = 0;
         }
@@ -119,7 +121,7 @@ public sealed class AudioSpectrumAnalyzer
             var value = target >= envelope[band] ? target : envelope[band] * .65f;
             bands[band] = envelope[band] = value < .001f ? 0 : value;
         }
-        return new(true, null, bands, Math.Sqrt(energy / Size), sequence);
+        return new(true, null, bands, Math.Sqrt(energy / Size), sequence, samplePeak);
     }
 
     private void Transform()

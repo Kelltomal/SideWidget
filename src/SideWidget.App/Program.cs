@@ -13,6 +13,7 @@ internal static class Program
     [STAThread]
     static void Main(string[] args)
     {
+        if(YandexMusicBridge.TryRun(args))return;
         if(PortableVerification.TryRun(args))return;
         if(PhoneNetworkSetup.TryRun(args,out var networkExitCode)){Environment.ExitCode=networkExitCode;return;}
         const string desktopMutex = "Local\\SideWidget.Desktop";
@@ -77,6 +78,8 @@ sealed partial class DesktopApp : Application
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SideWidget");
             windows=new DesktopWindows(directory);
             windows.Start();
+            if (Program.MeasurementDirectory is null)
+                YandexMusicBridge.RefreshRegistration(Path.Combine(directory, "native-messaging"), Environment.ProcessPath);
         }
         catch(Exception error)
         {

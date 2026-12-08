@@ -1,0 +1,35 @@
+name: Yandex Music extension release
+
+on:
+  push:
+    tags: ['music-extension-v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: music-extension-${{ github.ref }}
+
+jobs:
+  release:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Test the extension
+        run: node --test tools/sidewidget-music-extension/worker.test.mjs tools/sidewidget-music-extension/player-page.test.mjs
+      - name: Publish the extension ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $archive = ./scripts/package-music-extension.ps1 -Tag $env:GITHUB_REF_NAME
+          gh release create $env:GITHUB_REF_NAME $archive --verify-tag --latest=false --title "Yandex Music extension $($env:GITHUB_REF_NAME.Substring(17))" --notes "Unpack the ZIP and follow the SideWidget LAN music setup guide."
+          if ($LASTEXITCODE) { throw 'GitHub could not publish the extension release.' }

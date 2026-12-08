@@ -13,12 +13,22 @@ public sealed class PortableUpdate(HttpClient? transport = null)
         Action<int?> progress, CancellationToken cancellationToken = default) =>
         PrepareAsync(asset, version, versionsDirectory, progress, lite: false, cancellationToken);
 
-    public async Task<string> PrepareAsync(GitHubPortableAsset asset, Version version, string versionsDirectory,
-        Action<int?> progress, bool lite, CancellationToken cancellationToken = default)
+    public Task<string> PrepareAsync(GitHubPortableAsset asset, Version version, string versionsDirectory,
+        Action<int?> progress, bool lite, CancellationToken cancellationToken = default) =>
+        PrepareAsync(asset, version, versionsDirectory, progress, lite, currentApplication: null, cancellationToken);
+
+    public Task<string> PrepareDeltaAsync(GitHubPortableAsset asset, Version version, string currentApplication,
+        string versionsDirectory, Action<int?> progress, CancellationToken cancellationToken = default) =>
+        PrepareAsync(asset, version, versionsDirectory, progress, lite: false, currentApplication, cancellationToken);
+
+    async Task<string> PrepareAsync(GitHubPortableAsset asset, Version version, string versionsDirectory,
+        Action<int?> progress, bool lite, string? currentApplication, CancellationToken cancellationToken)
     {
-        var legacy = !lite && asset.Name == GitHubPortableAsset.LegacyArchiveName(version);
+        var legacy = currentApplication is null && !lite && asset.Name == GitHubPortableAsset.LegacyArchiveName(version);
+        var expectedName = currentApplication is null ? GitHubPortableAsset.ArchiveName(version, lite) :
+            GitHubPortableAsset.PortableDeltaName(version);
         if (version.Revision != -1 || (asset.Tag != $"v{version}" && asset.Tag != $"V{version}" && asset.Tag != $"{version}") ||
-            (!legacy && asset.Name != GitHubPortableAsset.ArchiveName(version, lite)) || asset.Size is <= 0 or > MaximumBytes ||
+            (!legacy && asset.Name != expectedName) || asset.Size is <= 0 or > MaximumBytes ||
             asset.Sha256.Length != 64 || !asset.Sha256.All(Uri.IsHexDigit))
             throw new InvalidDataException("Invalid update metadata.");
 
@@ -43,6 +53,8 @@ public sealed class PortableUpdate(HttpClient? transport = null)
                 zip.ExtractToDirectory(content);
                 if (!legacy)
                     ValidateLayout(content, application, lite);
+                if (currentApplication is not null)
+                    DistributionArchive.ReusePortableFiles(currentApplication, application, cancellationToken);
                 DistributionArchive.Validate(application, expectedLite: lite);
                 var assembled = AssemblyName.GetAssemblyName(Path.Combine(application, "SideWidget.App.dll")).Version;
                 if (assembled != new Version(version.Major, version.Minor, version.Build, 0))

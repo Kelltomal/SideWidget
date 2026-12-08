@@ -22,9 +22,11 @@ sealed class DesktopState : IDisposable
     public AudioSpectrumService Spectrum {get;}=new();
     public AudioService Audio {get;}=new();
     public MediaService Media {get;}=new();
+    public TrackWaveformRecorder Waveforms {get;}
     public PhoneRemoteService? PhoneRemote {get;set;}
     public string? PhoneRemoteError {get;set;}
     public bool PhoneRemoteInitialized {get;set;}
+    public YandexMusicBridge YandexMusic {get;}=new();
     public DesktopState(string directory)
     {
         Personal=new(directory);Launcher=new(Personal);Timer=new(Personal.Store);
@@ -40,7 +42,9 @@ sealed class DesktopState : IDisposable
         var vault = new SecretVault(Path.Combine(directory,"secrets"));
         Online=new(Personal.Store,vault);
         GitHub=new(vault);
-        Spectrum.SetEnabled((Personal.Settings.Visualizer??new()).Enabled);
+        var visualizer=Personal.Settings.Visualizer??new();
+        Spectrum.SetEnabled(visualizer.Enabled);
+        Waveforms=new(Media,Spectrum,visualizer);
     }
-    public void Dispose(){Websites.Dispose();Codex.Dispose();PhoneRemote?.Dispose();Spectrum.Dispose();Audio.Dispose();Media.Dispose();Online.Dispose();}
+    public void Dispose(){Websites.Dispose();Codex.Dispose();PhoneRemote?.Dispose();YandexMusic.Dispose();Waveforms.Dispose();Spectrum.Dispose();Audio.Dispose();Media.Dispose();Online.Dispose();}
 }

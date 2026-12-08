@@ -4,6 +4,8 @@ using static SideWidget.App.CoreAudioInterop;
 
 namespace SideWidget.App;
 
+internal sealed record SourceVolume(float Volume, bool Muted);
+
 public sealed partial class AudioService : IDisposable
 {
     private readonly object gate = new();
@@ -21,6 +23,71 @@ public sealed partial class AudioService : IDisposable
     }
 
     public object Get() { lock (gate) { ObjectDisposedException.ThrowIf(disposed, this); return Snapshot(); } }
+
+    internal SourceVolume? RemoteSource(string source, string? outputId, double limit,
+        double? volume = null, bool? muted = null, Func<bool>? allowed = null)
+    {
+        if (string.IsNullOrWhiteSpace(source)) return null;
+        using var process = MediaAudioProcess.Find(source);
+        if (process is null) return null;
+        var processes = MediaAudioProcess.Tree(process.Id);
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            IMMDeviceEnumerator? enumerator = null;
+            var levels = new List<SourceVolume>();
+            try
+            {
+                enumerator = CreateEnumerator();
+                if (outputId is not null)
+                {
+                    Check(enumerator.GetDevice(outputId, out var device));
+                    try { ReadDevice(device); }
+                    finally { Release(device); }
+                }
+                else
+                {
+                    Check(enumerator.EnumAudioEndpoints(0, 1, out var devices));
+                    try
+                    {
+                        Check(devices.GetCount(out var count));
+                        for (uint index = 0; index < count; index++)
+                        {
+                            if (devices.Item(index, out var device) < 0) continue;
+                            try { ReadDevice(device); }
+                            finally { Release(device); }
+                        }
+                    }
+                    finally { Release(devices); }
+                }
+            }
+            catch (COMException) when (allowed is null) { }
+            catch (COMException) { throw new InvalidOperationException("Громкость источника недоступна."); }
+            finally { Release(enumerator); }
+            return levels.Count == 0 ? null : new(levels.Max(level => level.Volume), levels.All(level => level.Muted));
+
+            void ReadDevice(IMMDevice device)
+            {
+                VisitSessions(device, (_, session) =>
+                {
+                    if (session.GetState(out var state) < 0 || state == 2 ||
+                        session.GetProcessId(out var pid) != 0 || !processes.Contains((int)pid) || process.HasExited) return;
+                    var simple = (ISimpleAudioVolume)session;
+                    if (allowed is not null && !allowed()) throw new InvalidOperationException("Доступ к пульту отозван или пульт выключен.");
+                    var context = Guid.Empty;
+                    if (volume is { } value) Check(simple.SetMasterVolume((float)Math.Min(value, limit), ref context));
+                    if (muted is { } disable)
+                    {
+                        if (!disable && simple.GetMasterVolume(out var before) >= 0 && before > limit)
+                            Check(simple.SetMasterVolume((float)limit, ref context));
+                        Check(simple.SetMute(disable, ref context));
+                    }
+                    if (simple.GetMasterVolume(out var current) >= 0 && simple.GetMute(out var isMuted) >= 0)
+                        levels.Add(new(current, isMuted));
+                });
+            }
+        }
+    }
 
     public object Set(double? volume, bool? muted, bool? microphoneMuted, string? sessionId)
     {

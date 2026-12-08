@@ -9,7 +9,7 @@ public sealed record DistributionFile(string Path,long Size,string Sha256);
 public sealed record DistributionManifest(int FormatVersion,DistributionFile[] Files,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Variant = null);
 
-public static class DistributionArchive
+public static partial class DistributionArchive
 {
     public const string ManifestName="distribution-files.json";
     public static string CreateNextToApplication(string applicationDirectory)=>Create(applicationDirectory,applicationDirectory);
@@ -198,7 +198,7 @@ public static class DistributionArchive
             &&!new[]{".pdb",".zip",".partial",".db",".db-wal",".db-shm",".log",".cs",".csproj",".sln",".slnx",".ts",".tsx",".jsx",".map",".py"}.Contains(Path.GetExtension(path),StringComparer.OrdinalIgnoreCase);
     }
     static string Root(string directory)=>Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory))+Path.DirectorySeparatorChar;
-    static string SafePath(string root,string file)
+    static string ResolvePath(string root, string file)
     {
         if (string.IsNullOrWhiteSpace(file) || Path.IsPathRooted(file) ||
             file.IndexOfAny([':', '\\', '*', '?', '"', '<', '>', '|']) >= 0 ||
@@ -206,6 +206,11 @@ public static class DistributionArchive
             throw new InvalidDataException("Некорректный путь в составе сборки");
         var path=Path.GetFullPath(Path.Combine(root,file));
         if(!path.StartsWith(root,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Некорректный путь в составе сборки");
+        return path;
+    }
+    static string SafePath(string root,string file)
+    {
+        var path = ResolvePath(root, file);
         if(!File.Exists(path))throw new FileNotFoundException("Отсутствует файл сборки: "+file,path);
         for(var current=path;current.Length>=root.Length;current=Path.GetDirectoryName(current)!)
             if((File.GetAttributes(current)&FileAttributes.ReparsePoint)!=0)throw new InvalidDataException("Ссылки в составе сборки не поддерживаются");

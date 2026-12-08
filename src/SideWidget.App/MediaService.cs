@@ -4,18 +4,90 @@ using Windows.Storage.Streams;
 
 namespace SideWidget.App;
 
+internal sealed record WaveformPlayback(string Id, string Title, string Artist, string? Source, bool Playing,
+    double Position, double Duration, double Rate, long Timestamp)
+{
+    public string? Album { get; init; }
+}
+
 public sealed class MediaService : IDisposable
 {
+    private static readonly TimeSpan OperationLimit = TimeSpan.FromSeconds(2);
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly Dictionary<string, GlobalSystemMediaTransportControlsSession> sessions = new(StringComparer.Ordinal);
+    private readonly OrderedDictionary<string, string> recentTrackSources = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ArtworkCache> artwork = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string?> appNames = new(StringComparer.Ordinal);
     private GlobalSystemMediaTransportControlsSessionManager? manager;
     private bool disposed;
+
+    internal async Task<WaveformPlayback?> ReadWaveformPlayback(string? preferredId, CancellationToken token, bool requireUnambiguous = false)
+    {
+        await gate.WaitAsync(token);
+        try
+        {
+            if (disposed) return null;
+            var current = await ReadSessions(token);
+            var playing = current.Where(session => IsPlaying(session.GetPlaybackInfo())).ToArray();
+            var preferred = preferredId is null ? null : sessions.GetValueOrDefault(preferredId);
+            if (requireUnambiguous && preferred is null && preferredId is not null)
+            {
+                var separator = preferredId.LastIndexOf(':');
+                if (separator <= 0) return null;
+                var sourceId = preferredId[..separator];
+                var replacements = current.Where(session => string.Equals(session.SourceAppUserModelId, sourceId, StringComparison.OrdinalIgnoreCase)).ToArray();
+                if (replacements.Length != 1) return null;
+                preferred = replacements[0];
+            }
+            if (requireUnambiguous && preferred is null && playing.Length > 1) return null;
+            var session = preferred ?? playing.FirstOrDefault() ?? current.FirstOrDefault();
+            if (session is null) return null;
+            var properties = await AwaitWindows(cancel => session.TryGetMediaPropertiesAsync().AsTask(cancel),
+                TimeSpan.FromMilliseconds(850), token);
+            var playback = session.GetPlaybackInfo();
+            var (position, duration, rate) = Position(session.GetTimelineProperties(), playback);
+            if (duration <= 0 && !requireUnambiguous) return null;
+            var source = session.SourceAppUserModelId;
+            var sourceIsUnique = !string.IsNullOrWhiteSpace(source) &&
+                playing.Count(other => string.Equals(other.SourceAppUserModelId, source, StringComparison.OrdinalIgnoreCase)) <= 1;
+            return new(SessionId(session), properties.Title, properties.Artist, sourceIsUnique ? source : null,
+                IsPlaying(playback), position, duration, rate, Environment.TickCount64) { Album = properties.AlbumTitle };
+        }
+        catch (Exception e) when (e is System.Runtime.InteropServices.COMException or InvalidOperationException or UnauthorizedAccessException)
+        { return null; }
+        finally { gate.Release(); }
+    }
 
     public async Task<object> Get()
     {
         await gate.WaitAsync();
         try { return await Snapshot(); }
+        finally { gate.Release(); }
+    }
+
+    internal async Task<string?> ResolveRoomSource(Func<IEnumerable<string>, string?> resolve)
+    {
+        await gate.WaitAsync();
+        try { return resolve((await ReadSessions()).Select(SessionId)); }
+        finally { gate.Release(); }
+    }
+
+    internal async Task<(bool Found, string? Source)> TrackSource(string? id, bool forLaunch = false)
+    {
+        await gate.WaitAsync();
+        try
+        {
+            var current = await ReadSessions();
+            if (id is not null)
+            {
+                if (sessions.TryGetValue(id, out var selected)) return (true, selected.SourceAppUserModelId);
+                if (forLaunch && recentTrackSources.TryGetValue(id, out var source)) return (true, source);
+                return (false, null);
+            }
+            var playing = current.Where(session => IsPlaying(session.GetPlaybackInfo())).Take(2).ToArray();
+            if (forLaunch && playing.Length == 0 && current.Length == 1) return (true, current[0].SourceAppUserModelId);
+            return (true, playing.Length == 1 ? playing[0].SourceAppUserModelId : null);
+        }
         finally { gate.Release(); }
     }
 
@@ -31,18 +103,21 @@ public sealed class MediaService : IDisposable
             if (isAuthorized is not null && !isAuthorized()) throw new InvalidOperationException("Доступ к пульту отозван или пульт выключен.");
             if (!sessions.TryGetValue(id, out var session)) throw new InvalidOperationException("Медиасессия завершена. Обновите список источников.");
             var controls = session.GetPlaybackInfo().Controls;
-            var accepted = command switch
+            var operation = command switch
             {
-                "play" when controls.IsPlayEnabled => await session.TryPlayAsync(),
-                "pause" when controls.IsPauseEnabled => await session.TryPauseAsync(),
-                "previous" when controls.IsPreviousEnabled => await session.TrySkipPreviousAsync(),
-                "next" when controls.IsNextEnabled => await session.TrySkipNextAsync(),
-                "seek" when controls.IsPlaybackPositionEnabled => await session.TryChangePlaybackPositionAsync(SeekTicks(session, position!.Value)),
-                _ => false
+                "play" when controls.IsPlayEnabled => session.TryPlayAsync(),
+                "pause" when controls.IsPauseEnabled => session.TryPauseAsync(),
+                "previous" when controls.IsPreviousEnabled => session.TrySkipPreviousAsync(),
+                "next" when controls.IsNextEnabled => session.TrySkipNextAsync(),
+                "seek" when controls.IsPlaybackPositionEnabled => session.TryChangePlaybackPositionAsync(SeekTicks(session, position!.Value)),
+                _ => null
             };
-            if (!accepted) throw new InvalidOperationException("Источник не поддерживает или отклонил команду.");
+            if (operation is null || !await AwaitWindows(token => operation.AsTask(token), OperationLimit))
+                throw new InvalidOperationException("Источник не поддерживает или отклонил команду.");
             return await Snapshot();
         }
+        catch (OperationCanceledException)
+        { throw new InvalidOperationException("Windows не подтвердила команду. Проверьте проигрыватель перед повтором."); }
         finally { gate.Release(); }
     }
 
@@ -61,44 +136,94 @@ public sealed class MediaService : IDisposable
         ObjectDisposedException.ThrowIf(disposed, this);
         try
         {
-            manager ??= await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
-            var current = manager.GetSessions().ToArray();
-            foreach (var key in sessions.Where(p => !current.Contains(p.Value)).Select(p => p.Key).ToArray())
-            { sessions.Remove(key); artwork.Remove(key); }
+            var current = await ReadSessions();
             var result = new List<object>();
             foreach (var session in current)
             {
-                var id = sessions.FirstOrDefault(p => Equals(p.Value, session)).Key;
-                if (id is null) { id = session.SourceAppUserModelId + ":" + Guid.NewGuid().ToString("N"); sessions[id] = session; }
+                var id = SessionId(session);
                 try
                 {
-                    var properties = await session.TryGetMediaPropertiesAsync();
+                    var properties = await AwaitWindows(token => session.TryGetMediaPropertiesAsync().AsTask(token), TimeSpan.FromMilliseconds(850));
                     var cover = await ReadArtwork(id, properties);
                     var playback = session.GetPlaybackInfo();
                     var controls = playback.Controls;
                     var timeline = session.GetTimelineProperties();
-                    var duration = Math.Max(0, (timeline.EndTime - timeline.StartTime).TotalSeconds);
-                    var playing = playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
-                    var position = (timeline.Position - timeline.StartTime).TotalSeconds;
-                    if (playing && playback.PlaybackRate is { } rate && timeline.LastUpdatedTime > DateTimeOffset.MinValue)
-                        position += Math.Max(0, (DateTimeOffset.UtcNow - timeline.LastUpdatedTime).TotalSeconds) * rate;
-                    result.Add(new { id, title = properties.Title, artist = properties.Artist, source = session.SourceAppUserModelId,
-                        playing, positionSeconds = duration > 0 ? Math.Clamp(position, 0, duration) : (double?)null,
+                    var (position, duration, _) = Position(timeline, playback);
+                    var playing = IsPlaying(playback);
+                    var source = session.SourceAppUserModelId;
+                    if (!appNames.TryGetValue(id, out var appName))
+                        appNames[id] = appName = MediaAudioProcess.GetDisplayName(source);
+                    result.Add(new { id, title = properties.Title, artist = properties.Artist, source, appName,
+                        playing, positionSeconds = duration > 0 ? position : (double?)null,
                         durationSeconds = duration > 0 ? (double?)duration : null,
                         canPlay = controls.IsPlayEnabled, canPause = controls.IsPauseEnabled,
                         canPrevious = controls.IsPreviousEnabled, canNext = controls.IsNextEnabled,
                         canSeek = controls.IsPlaybackPositionEnabled && duration > 0 && timeline.MaxSeekTime > timeline.MinSeekTime,
                         artwork = cover });
                 }
-                catch (Exception e) when (e is System.Runtime.InteropServices.COMException or InvalidOperationException) { sessions.Remove(id); artwork.Remove(id); }
+                catch (OperationCanceledException) { }
+                catch (Exception e) when (e is System.Runtime.InteropServices.COMException or InvalidOperationException) { RemoveSession(id); }
             }
             return new { available = true, sessions = result };
         }
-        catch (Exception e) when (e is System.Runtime.InteropServices.COMException or UnauthorizedAccessException)
+        catch (Exception e) when (e is System.Runtime.InteropServices.COMException or UnauthorizedAccessException or OperationCanceledException)
         {
-            sessions.Clear(); artwork.Clear(); manager = null;
+            sessions.Clear(); artwork.Clear(); appNames.Clear(); manager = null;
             return new { available = false, sessions = Array.Empty<object>(), message = "Системные медиасессии недоступны: " + e.Message };
         }
+    }
+
+    internal static async Task<T> AwaitWindows<T>(Func<CancellationToken, Task<T>> start, TimeSpan limit, CancellationToken budget = default)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(budget);
+        timeout.CancelAfter(limit);
+        timeout.Token.ThrowIfCancellationRequested();
+        return await start(timeout.Token).WaitAsync(timeout.Token);
+    }
+
+    private async Task<GlobalSystemMediaTransportControlsSession[]> ReadSessions(CancellationToken token = default)
+    {
+        manager ??= await AwaitWindows(cancel => GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask(cancel),
+            OperationLimit, token);
+        var current = manager.GetSessions().ToArray();
+        foreach (var key in sessions.Where(pair => !current.Contains(pair.Value)).Select(pair => pair.Key).ToArray())
+            RemoveSession(key);
+        return current;
+    }
+
+    private string SessionId(GlobalSystemMediaTransportControlsSession session)
+    {
+        var id = sessions.FirstOrDefault(pair => Equals(pair.Value, session)).Key;
+        if (id is not null) return id;
+        var source = session.SourceAppUserModelId;
+        id = source + ":" + Guid.NewGuid().ToString("N");
+        sessions[id] = session;
+        recentTrackSources.Add(id, source);
+        if (recentTrackSources.Count > 64) recentTrackSources.RemoveAt(0);
+        return id;
+    }
+
+    private static bool IsPlaying(GlobalSystemMediaTransportControlsSessionPlaybackInfo playback) =>
+        playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+
+    private static (double Position, double Duration, double Rate) Position(
+        GlobalSystemMediaTransportControlsSessionTimelineProperties timeline,
+        GlobalSystemMediaTransportControlsSessionPlaybackInfo playback)
+    {
+        var duration = Math.Max(0, (timeline.EndTime - timeline.StartTime).TotalSeconds);
+        var position = (timeline.Position - timeline.StartTime).TotalSeconds;
+        var reportedRate = playback.PlaybackRate;
+        var rate = reportedRate is { } value && double.IsFinite(value) ? Math.Max(0, value) : 1;
+        if (IsPlaying(playback) && timeline.LastUpdatedTime > DateTimeOffset.MinValue)
+            position += Math.Max(0, (DateTimeOffset.UtcNow - timeline.LastUpdatedTime).TotalSeconds) * rate;
+        return (Math.Clamp(position, 0, duration), duration, rate);
+    }
+
+    private void RemoveSession(string id)
+    {
+        sessions.Remove(id);
+        artwork.Remove(id);
+        appNames.Remove(id);
     }
 
     private async Task<string?> ReadArtwork(string id, GlobalSystemMediaTransportControlsSessionMediaProperties properties)

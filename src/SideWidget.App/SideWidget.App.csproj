@@ -23,13 +23,19 @@
     <PackageReference Include="Whisper.net.Runtime.NoAvx" Version="1.9.1" ExcludeAssets="build" GeneratePathProperty="true" />
     <Content Include="$(PkgWhisper_net_Runtime_NoAvx)/build/win-x64/*.dll" Link="runtimes/noavx/win-x64/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
-  <ItemGroup><PackageReference Include="Microsoft.Graphics.Win2D" Version="1.4.0" /></ItemGroup>
-  <ItemGroup><PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" /></ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Graphics.Win2D" Version="1.4.0" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="1.8.260803003" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="1.8.260921001">
+      <ExcludeAssets Condition="'$(SideWidgetLite)' != 'true'">all</ExcludeAssets>
+    </PackageReference>
+  </ItemGroup>
   <ItemGroup><ProjectReference Include="../SideWidget.Core/SideWidget.Core.csproj" /><ProjectReference Include="../SideWidget.Infrastructure/SideWidget.Infrastructure.csproj" /></ItemGroup>
   <ItemGroup><ProjectReference Include="../SideWidget.Remote/SideWidget.Remote.csproj" /><FrameworkReference Include="Microsoft.AspNetCore.App" /></ItemGroup>
   <ItemGroup><Content Include="Assets/Fonts/*" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
   <ItemGroup><Content Update="Assets/Icons/sidemenu.ico" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
   <ItemGroup><EmbeddedResource Include="Assets/Translation/*.js" /></ItemGroup>
+  <ItemGroup><Content Include="Assets/NextMusic/*" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
   <ItemGroup><Content Include="../SideWidget.Web/dist/**" Link="Web/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/><Content Include="../../licenses/*" Link="Licenses/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/></ItemGroup>
 <ItemGroup><Content Include="Assets/Native/Everything64.dll" Link="Everything64.dll" CopyToOutputDirectory="PreserveNewest"/><Content Include="Assets/Native/Everything-SDK-LICENSE.txt" Link="Licenses/Everything-SDK-LICENSE.txt" CopyToOutputDirectory="PreserveNewest"/></ItemGroup>
   <Target Name="PreparePortableDistribution" AfterTargets="Publish" Condition="'$(RuntimeIdentifier)' == 'win-x64' And '$(SideWidgetLiteDesktop)' != 'true'">
