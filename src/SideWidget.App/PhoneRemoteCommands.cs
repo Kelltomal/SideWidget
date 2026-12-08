@@ -95,7 +95,7 @@ sealed partial class Controller
                             preferDesktop = string.IsNullOrEmpty(source) || string.Equals(source, YandexMusicBridge.DesktopSource, StringComparison.OrdinalIgnoreCase);
                         }
                         await desktopState.YandexMusic.Play(request.TrackUrl!, request.StillAuthorized!,
-                            preferDesktop, playingOnly: !preferDesktop && request.Id is not null && request.QueueId is null,
+                            preferDesktop, playingOnly: room is null && !preferDesktop && request.Id is not null && request.QueueId is null,
                             source: browserSource);
                     }
                     else if (room is not null && await media.ResolveRoomSource(room.ResolveSource) != request.Id)

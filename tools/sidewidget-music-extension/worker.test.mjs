@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { controlYandexPage, parseTrack, playTrack } from './playback.mjs';
+import { controlYandexPage, matchesTrackPage, parseTrack, playTrack } from './playback.mjs';
 import { registerTrackMenus } from './context-menu.mjs';
 import {readPlayer} from './browser-player.mjs';
 import {lanOriginKey, remoteTrackTarget} from './lan-player.mjs';
@@ -212,4 +212,26 @@ test('a command for an existing browser player never creates a tab in an unrelat
     storage: { session: { get: async () => ({ playerTabId: 3 }) } },
   };
   await assert.rejects(playTrack(browser, track, async () => false, true), /вкладк/i);
+});
+
+test('host playback accepts a canonical album redirect only for the requested track', () => {
+  const request = 'https://music.yandex.ru/track/42';
+  assert.equal(matchesTrackPage('https://music.yandex.ru/album/3/track/42?from=link', request), true);
+  assert.equal(matchesTrackPage('https://music.yandex.ru/album/3/track/43', request), false);
+  assert.equal(matchesTrackPage('https://example.test/track/42', request), false);
+});
+
+test('LAN track opens in background while the host is using the managed tab', async () => {
+  const calls = [];
+  const browser = {
+    storage: {session: {get: async () => ({playerTabId: 7}), set: async () => {}}},
+    tabs: {
+      query: async () => [{id: 7, active: true, url: 'https://music.yandex.ru/'}],
+      create: async options => { calls.push(options); return {id: 8}; },
+      update: async () => assert.fail('navigated the visible tab'),
+    },
+    windows: {getAll: async () => [{id: 3, focused: true}]},
+  };
+  await playTrack(browser, track, async (_id, action) => action === 'play', false, true);
+  assert.deepEqual(calls, [{url: track, active: false, windowId: 3}]);
 });

@@ -46,7 +46,7 @@ export function parseTrack(input) {
   return origin + url.pathname.replace(/\/$/, '');
 }
 
-export async function playTrack(browser, input, control, playingOnly = false) {
+export async function playTrack(browser, input, control, playingOnly = false, backgroundOnly = false) {
   const url = parseTrack(input);
   const { playerTabId } = await browser.storage.session.get('playerTabId');
   const tabs = await browser.tabs.query({ url: origin + '/*' });
@@ -58,7 +58,8 @@ export async function playTrack(browser, input, control, playingOnly = false) {
   const active = previous.filter(entry => entry.playing);
   if (playingOnly && tabs.length === 0)
     throw new Error('Откройте вкладку Яндекс Музыки в подключённом браузере.');
-  const reusable = active.find(entry => entry.tab === managed)?.tab ??
+  const reusable = backgroundOnly ? (managed?.active === false ? managed : undefined) :
+    active.find(entry => entry.tab === managed)?.tab ??
     active.find(entry => entry.tab.active)?.tab ?? active[0]?.tab ?? managed ??
     tabs.find(tab => trackPage(tab.url) === url) ?? tabs.find(tab => tab.active) ?? tabs[0];
   for (const {tab,playing} of active) {
@@ -79,6 +80,13 @@ export async function playTrack(browser, input, control, playingOnly = false) {
   if (!await control(target.id, 'play', url)) {
     throw new Error('Яндекс Музыка не подтвердила запуск. Проверьте вход и разрешение автовоспроизведения на ПК-хосте.');
   }
+}
+
+export function matchesTrackPage(actual, expected) {
+  try {
+    const id = url => parseTrack(url).split('/').pop();
+    return id(actual) === id(expected);
+  } catch { return false; }
 }
 
 function trackPage(url) {

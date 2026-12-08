@@ -21,6 +21,7 @@ $files = @('manifest.json', 'worker.mjs', 'playback.mjs', 'context-menu.mjs', 'R
     'browser-player.mjs', 'lan-player.mjs', 'player-page.js', 'popup.html', 'popup.css', 'popup.mjs')
 $files = @($files | ForEach-Object { (Get-Item -LiteralPath (Join-Path $source $_)).FullName })
 $files += (Get-Item -LiteralPath (Join-Path $root 'src/SideWidget.Web/src/optical-buttons.mjs')).FullName
+$files += (Get-Item -LiteralPath (Join-Path $root 'src/SideWidget.Web/src/button-geometry.css')).FullName
 $files += (Get-Item -LiteralPath (Join-Path $root 'src/SideWidget.Web/public/fonts/MedeoSansVariable.woff2')).FullName
 $files += (Get-Item -LiteralPath (Join-Path $root 'licenses/Medeo-OFL.txt')).FullName
 [IO.Directory]::CreateDirectory([IO.Path]::GetFullPath($OutputDirectory)) | Out-Null

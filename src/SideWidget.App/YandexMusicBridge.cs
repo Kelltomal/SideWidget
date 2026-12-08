@@ -2,9 +2,6 @@ using System.Buffers.Binary;
 using System.IO.Pipes;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.ComponentModel;
-using System.Diagnostics;
-using Microsoft.Win32;
 using SideWidget.Remote;
 
 namespace SideWidget.App;
@@ -21,6 +18,7 @@ sealed class YandexMusicBridge : IDisposable
     readonly BrowserChannel chromium = new(PipeName);
     readonly BrowserChannel vivaldi = new(VivaldiPipeName);
     readonly BrowserChannel edge = new(EdgePipeName);
+    readonly NextMusicBridge nextMusic = new();
     bool disposed;
 
     sealed class BrowserChannel(string name)
@@ -28,7 +26,7 @@ sealed class YandexMusicBridge : IDisposable
         public readonly string Name = name;
         public NamedPipeServerStream? Listener, Connected;
         public TaskCompletionSource<JsonElement>? Pending;
-        public bool SupportsPlayingTab;
+        public bool SupportsPlayingTab, SupportsBackgroundPlayback;
         public BrowserTab? Tab;
     }
 
@@ -79,20 +77,13 @@ sealed class YandexMusicBridge : IDisposable
         try
         {
             var track = YandexTrack.Normalize(url);
-            if (preferDesktop && YandexTrack.DesktopUri(track) is { } address && DesktopApplication() is { } application)
+            if (NextMusicBridge.IsSource(source) || string.IsNullOrEmpty(source) && NextMusicBridge.Installed)
             {
-                bool available = true;
-                try
-                {
-                    await YandexDesktopPlayer.Play(application, address, uri =>
-                    {
-                        available = OpenDesktopUri(uri, allowed);
-                        return available;
-                    }, allowed, lifetime.Token);
-                    return;
-                }
-                catch (RemoteFault) when (!available) { }
+                await nextMusic.Play(track, allowed);
+                return;
             }
+            if (preferDesktop && !string.IsNullOrEmpty(source))
+                throw new RemoteFault("Для фонового запуска ссылки выберите браузер с расширением SideWidget на ПК-хосте.");
             try { Listen(); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             { throw new RemoteFault("Канал подключения расширения недоступен. Перезапустите SideWidget."); }
@@ -105,8 +96,10 @@ sealed class YandexMusicBridge : IDisposable
                 {
                     if (MediaAudioProcess.BrowserForSource(source) is not null)
                         throw new RemoteFault("Подключите расширение SideWidget в выбранном браузере на ПК-хосте.");
-                    throw new RemoteFault("Для приложения Яндекс Музыки нужна полная ссылка с альбомом. Для браузера подключите расширение SideWidget на ПК-хосте.");
+                    throw new RemoteFault("Подключите расширение SideWidget в браузере на ПК-хосте.");
                 }
+                if (!channel.SupportsBackgroundPlayback)
+                    throw new RemoteFault("Для фонового запуска обновите расширение SideWidget на ПК-хосте до версии 1.2.9 или новее.");
                 if (playingOnly && !channel.SupportsPlayingTab)
                     throw new RemoteFault("Обновите расширение SideWidget в браузере, в котором играет Яндекс Музыка.");
                 pipe = channel.Connected;
@@ -118,7 +111,7 @@ sealed class YandexMusicBridge : IDisposable
             try
             {
                 if (!allowed()) throw new RemoteFault("Доступ к пульту отозван или пульт выключен.");
-                await Write(pipe, new { trackUrl = track, playingOnly }, deadline.Token);
+                await Write(pipe, new { trackUrl = track, playingOnly, backgroundOnly = true }, deadline.Token);
                 answer = await result.Task.WaitAsync(deadline.Token);
             }
             catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException or JsonException)
@@ -134,26 +127,6 @@ sealed class YandexMusicBridge : IDisposable
             }
         }
         finally { lock (pipeGate) if (channel is not null) channel.Pending = null; gate.Release(); }
-    }
-
-    static string? DesktopApplication()
-    {
-        using var handler = Registry.ClassesRoot.OpenSubKey(@"yandexmusic\shell\open\command");
-        if (handler?.GetValue(null) is not string command) return null;
-        var application = command.StartsWith('"') ? command.Split('"', 3)[1] : command.Split(' ', 2)[0];
-        return Path.IsPathFullyQualified(application) && File.Exists(application) ? application : null;
-    }
-
-    static bool OpenDesktopUri(Uri address, Func<bool> allowed)
-    {
-        if (!allowed()) throw new RemoteFault("Доступ к пульту отозван или пульт выключен.");
-        try
-        {
-            using var launched = Process.Start(new ProcessStartInfo(address.AbsoluteUri) { UseShellExecute = true });
-            return true;
-        }
-        catch (Win32Exception error) when (error.NativeErrorCode is 2 or 3 or 1155) { return false; }
-        catch (Win32Exception) { throw new RemoteFault("Windows не смогла открыть трек в приложении Яндекс Музыки."); }
     }
 
     async Task Receive(BrowserChannel channel, NamedPipeServerStream pipe, CancellationToken token)
@@ -175,7 +148,11 @@ sealed class YandexMusicBridge : IDisposable
                     if (response.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.GetString() == "player-tab")
                         channel.Tab = ReadTab(response);
                     else if (response.TryGetProperty("supportsPlayingTab", out var capability) && capability.ValueKind == JsonValueKind.True)
+                    {
                         channel.SupportsPlayingTab = true;
+                        channel.SupportsBackgroundPlayback = response.TryGetProperty("backgroundPlayback", out var background) &&
+                            background.ValueKind == JsonValueKind.True;
+                    }
                     else channel.Pending?.TrySetResult(response);
                 }
             }
@@ -203,6 +180,7 @@ sealed class YandexMusicBridge : IDisposable
             channel.Listener = null;
             channel.Connected = null;
             channel.SupportsPlayingTab = false;
+            channel.SupportsBackgroundPlayback = false;
             channel.Tab = null;
             channel.Pending?.TrySetCanceled();
             if (!disposed)
@@ -320,6 +298,7 @@ sealed class YandexMusicBridge : IDisposable
         {
             if (disposed) return;
             disposed = true;
+            nextMusic.Dispose();
             lifetime.Cancel();
             Reset(chromium, chromium.Listener);
             Reset(vivaldi, vivaldi.Listener);

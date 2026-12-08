@@ -1,4 +1,4 @@
-const buttons = 'button, input:is([type=button],[type=submit],[type=reset]), [role=button], a.remote-button, summary';
+const buttons = 'button, input:is([type=button],[type=submit],[type=reset]), [role=button], a.remote-button, a[role=menuitem], summary';
 const icons = 'svg, img, [data-button-icon]';
 const cornerLoss = 1 - Math.PI / 4;
 const startProperty = '--optical-padding-start';
@@ -46,18 +46,28 @@ function dimensions(button, style = getComputedStyle(button)) {
   return {width, height, innerHeight: height - verticalBorder};
 }
 
-function measure(button) {
-  const style = getComputedStyle(button);
-  if (!button.getClientRects().length || style.writingMode !== 'horizontal-tb') return;
-  const content = [...button.childNodes].filter(node => {
+function visibleContent(element) {
+  return [...element.childNodes].filter(node => {
     if (node.nodeType === Node.TEXT_NODE) return node.textContent.trim();
     if (!(node instanceof Element)) return false;
     const child = getComputedStyle(node);
     return child.display !== 'none' && child.visibility !== 'hidden' && !['absolute', 'fixed'].includes(child.position);
   });
+}
+
+function iconElement(node) {
+  if (!(node instanceof Element)) return null;
+  if (node.matches(icons)) return node;
+  const children = visibleContent(node);
+  return children.length === 1 ? iconElement(children[0]) : null;
+}
+
+function measure(button) {
+  const style = getComputedStyle(button);
+  if (!button.getClientRects().length || style.writingMode !== 'horizontal-tb') return;
+  const content = visibleContent(button).map(iconElement);
   // Icon-only controls use their own centering and hit area.
-  if (!(button instanceof HTMLInputElement) &&
-      content.every(node => node instanceof Element && node.matches(icons))) return;
+  if (!(button instanceof HTMLInputElement) && content.every(Boolean)) return;
   const box = dimensions(button, style);
   if (box.width <= 0 || box.innerHeight <= 0) return;
   const start = number(style.paddingInlineStart);
@@ -65,10 +75,9 @@ function measure(button) {
   let startIcon = 0;
   let endIcon = 0;
   let gap = '';
-  if (style.display.includes('flex') && style.flexDirection.startsWith('row') &&
-      content.some(node => !(node instanceof Element) || !node.matches(icons))) {
+  if (style.display.includes('flex') && style.flexDirection.startsWith('row')) {
     const iconSize = node => {
-      if (!(node instanceof Element) || !node.matches(icons)) return 0;
+      if (!node) return 0;
       const icon = getComputedStyle(node);
       const size = number(icon.width);
       return Math.abs(size - number(icon.height)) < 0.1 ? size : 0;
@@ -166,7 +175,10 @@ export function installOpticalButtons() {
   for (const event of ['resize', 'pageshow', 'keydown', 'keyup', 'pointerdown', 'pointerup', 'pointercancel']) {
     window.addEventListener(event, schedule);
   }
-  for (const event of ['focusin', 'focusout', 'toggle', 'load']) document.addEventListener(event, schedule, true);
+  for (const event of ['focusin', 'focusout', 'toggle', 'load', 'change']) document.addEventListener(event, schedule, true);
+  document.addEventListener('transitionend', event => {
+    if (/^(padding|border|gap|column-gap|font|line-height)/.test(event.propertyName)) schedule();
+  });
   for (const event of ['pointerover', 'pointerout']) {
     document.addEventListener(event, ({target, relatedTarget}) => {
       if (target.closest?.(buttons) !== relatedTarget?.closest?.(buttons)) schedule();

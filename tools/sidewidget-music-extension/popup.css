@@ -1,3 +1,4 @@
+@import './button-geometry.css';
 @font-face {
   font-family: Medeo;
   src: url("MedeoSansVariable.woff2") format("woff2");
@@ -73,7 +74,7 @@ button {
   min-width: 40px;
   padding: 0 10px;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--button-radius);
   background: var(--button);
   cursor: pointer;
 }

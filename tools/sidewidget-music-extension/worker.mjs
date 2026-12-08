@@ -1,4 +1,4 @@
-import { controlYandexPage, playTrack } from './playback.mjs';
+import { controlYandexPage, matchesTrackPage, playTrack } from './playback.mjs';
 import { registerTrackMenus } from './context-menu.mjs';
 import { commandPlayer, readPlayer } from './browser-player.mjs';
 import { remoteTrackTarget } from './lan-player.mjs';
@@ -19,11 +19,11 @@ async function reportTab() {
   } catch {}
 }
 
-function enqueuePlayback(trackUrl, canPlay = () => true, playingOnly = false) {
+function enqueuePlayback(trackUrl, canPlay = () => true, playingOnly = false, backgroundOnly = false) {
   return enqueue(async () => {
     if (!canPlay()) return;
     try {
-      await playTrack(chrome, trackUrl, control, playingOnly);
+      await playTrack(chrome, trackUrl, control, playingOnly, backgroundOnly);
       return { ok: true };
     } catch (error) {
       return { ok: false, message: error.message };
@@ -94,7 +94,7 @@ function connect() {
   port.onMessage.addListener(message => {
     if (message?.ready === true) {
       void chrome.action.setBadgeText({ text: 'ON' });
-      port.postMessage({ supportsPlayingTab: true });
+      port.postMessage({ supportsPlayingTab: true, backgroundPlayback: true });
       if (message.reportsTabTitles === true) {
         tabReportingPort = port;
         void reportTab();
@@ -102,7 +102,7 @@ function connect() {
       return;
     }
     if (typeof message?.trackUrl !== 'string') return;
-    void enqueuePlayback(message.trackUrl, () => connection === port, message.playingOnly === true).then(status => {
+    void enqueuePlayback(message.trackUrl, () => connection === port, message.playingOnly === true, message.backgroundOnly === true).then(status => {
       if (status && connection === port) {
         port.postMessage(status);
         void reportTab();
@@ -118,7 +118,7 @@ async function control(tabId, action, expectedUrl, wasAudible = false) {
   do {
     const tab = await chrome.tabs.get(tabId).catch(() => null);
     if (!tab) return action === 'pause';
-    if (tab.status === 'complete' && (!expectedUrl || tab.url?.split(/[?#]/, 1)[0].replace(/\/$/, '') === expectedUrl)) {
+    if (tab.status === 'complete' && (!expectedUrl || matchesTrackPage(tab.url, expectedUrl))) {
       const [result] = await chrome.scripting.executeScript({
         target: { tabId },
         world: 'MAIN',
