@@ -12,6 +12,7 @@ public sealed partial class MainWindow : Window
     readonly PanelMotion motion = new();
     readonly nint hwnd;
     readonly Grid root = new();
+    readonly SolidColorBrush panelBackground = Brush("1B253B");
     readonly TextBlock clock = new();
     readonly TextBlock day = new();
     readonly TextBlock date = new();
@@ -43,12 +44,13 @@ public sealed partial class MainWindow : Window
     double scale = 1;
     int x, y, width;
     nint previousFocus;
+    readonly SolidColorBrush gripBrush=Brush("93ACC6");
     internal MainWindow(DesktopWindows desktop,DesktopState state,string displayId,bool primary)
     {
         Title = "SideWidget";
         this.desktop=desktop;primaryWindow=primary;DisplayId=displayId;
         controller=new(state);controller.Displays=()=>desktop.Displays;
-        root.Background = Brush("181A1C"); root.RequestedTheme = ElementTheme.Dark;
+        root.Background = Brush("1B253B"); root.RequestedTheme = ElementTheme.Dark;
         root.RowDefinitions.Add(new() { Height = new GridLength(controller.Settings.ClockHeaderHeight) });
         root.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new() { Width = new GridLength(1,GridUnitType.Star) });
@@ -62,7 +64,7 @@ public sealed partial class MainWindow : Window
         header.Children.Add(day); header.Children.Add(clock); header.Children.Add(date);
         var grip = new Border
         {
-            Width = 26, Height = 3, CornerRadius = new CornerRadius(2), Background = Brush("69727B"),
+            Width = 24, Height = 3, CornerRadius = new CornerRadius(2), Background = gripBrush,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom,
             Margin = new Thickness(0, 0, 0, 3), IsHitTestVisible = false,
             RenderTransform = headerGripScale, RenderTransformOrigin = new(.5, .5)
@@ -79,8 +81,9 @@ public sealed partial class MainWindow : Window
         cards.ColumnDefinitions.Add(new()); cards.ColumnDefinitions.Add(new());
         for(var i=0;i<2;i++) { var card = new Border { Background=Brush("22272B"),CornerRadius=new CornerRadius(10),Height=160,VerticalAlignment=VerticalAlignment.Top }; Grid.SetColumn(card,i); cards.Children.Add(card); }
         Grid.SetRow(cards,1);
+        InitializeGlassResources();
         if(Environment.GetCommandLineArgs().Contains("--prototype")) root.Children.Add(cards);
-        else { Grid.SetRow(web,1);root.Children.Add(web);web.DefaultBackgroundColor=Color.FromArgb(255,24,26,28);web.Loaded+=async(_,_)=>await InitializeWeb(); }
+        else { Grid.SetRow(web,1);root.Children.Add(web);web.DefaultBackgroundColor=Microsoft.UI.Colors.Transparent;web.Loaded+=async(_,_)=>await InitializeWeb(); }
         resizeGrip=new Grid{Width=24,Height=24,Background=new SolidColorBrush(Color.FromArgb(1,24,26,28)),HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Bottom};
         resizeGrip.Children.Add(new TextBlock{Text="\uE784",FontFamily=new FontFamily("Segoe Fluent Icons"),FontSize=12,Foreground=Brush("A9B1BA"),HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,IsHitTestVisible=false});
         resizeGrip.PointerPressed+=ResizePressed;resizeGrip.PointerMoved+=ResizeMoved;resizeGrip.PointerReleased+=(_,_)=>FinishResize(false);resizeGrip.PointerCaptureLost+=(_,_)=>FinishResize(false);Grid.SetRow(resizeGrip,1);root.Children.Add(resizeGrip);
@@ -100,6 +103,7 @@ public sealed partial class MainWindow : Window
         // Flush the cached non-client frame after changing window styles, before the first XAML render.
         Native.SetWindowPos(hwnd,0,0,0,0,0,0x0001|0x0002|0x0004|0x0010|0x0020);
         subclass=WindowProcedure;Native.SetWindowSubclass(hwnd,subclass,1,0);
+        InitializeGlass();
         controller.Confirm=Confirm;controller.AddApp=AddApplication;controller.ChangeAppIcon=ChangeApplicationIcon;controller.PickWindow=PickApplicationWindow;controller.PickColor=PickScreenColor;controller.ConfigureTranslation=ConfigureTranslation;controller.AllowTranslationMicrophone=AllowTranslationMicrophone;controller.TranslateWebsite=TranslateWebsite;controller.CancelWebsiteTranslation=CancelWebsiteTranslation;controller.SaveQr=SaveQr;controller.PrintQr=PrintQr;controller.CopyText=CopyText;controller.CopyImage=CopyImage;controller.SettingsChanged=desktop.ValidateSettings;
         controller.PickFolder=PickDesktopFolder;
         controller.ShowFullscreenClock=()=>desktop.ShowFullscreenClock(Monitor().Monitor,currentLightTheme==true);
@@ -209,7 +213,7 @@ public sealed partial class MainWindow : Window
         {
             clockOnlyHeader=clockOnly;
             day.Visibility=date.Visibility=clockOnly?Visibility.Collapsed:Visibility.Visible;
-            header.Padding=clockOnly?new Thickness(12,0,12,0):new Thickness(16,0,16,0);
+            header.Padding=clockOnly?new Thickness(12,0,16,0):new Thickness(16,0,16,0);
             UpdateClock();
         }
         var h=(int)Math.Round(motion.Height*scale);
@@ -229,9 +233,10 @@ public sealed partial class MainWindow : Window
         headerGripScale.ScaleX=1+motion.Expansion;
         UpdateAudioVisualizerGeometry();
         resizeGrip.Visibility=motion.State==PanelState.Expanded?Visibility.Visible:Visibility.Collapsed;
-        // Move the upper arcs above the HWND: square top, unchanged 16-DIP bottom corners.
-        var cornerDiameter=(int)(32*scale);
-        Native.SetWindowRgn(hwnd,Native.CreateRoundRectRgn(viewport.ClipLeft,-cornerDiameter,viewport.ClipLeft+width+1,h+1,cornerDiameter,cornerDiameter),true);
+        // Attach the straight upper edge to the screen while keeping the lower arcs.
+        var cornerDiameter=(int)Math.Min(48*scale,h);
+        var topOffset=cornerDiameter;
+        Native.SetWindowRgn(hwnd,Native.CreateRoundRectRgn(viewport.ClipLeft,-topOffset,viewport.ClipLeft+width+1,h+1,cornerDiameter,cornerDiameter),true);
         PositionTooltip();
         if(Environment.GetCommandLineArgs().Contains("--diagnostics")){Native.GetWindowRect(hwnd,out var r);File.AppendAllText(Path.Combine(controller.Store.DirectoryPath,"geometry.ndjson"),System.Text.Json.JsonSerializer.Serialize(new{ms=watch.ElapsedMilliseconds,mode="clip",state=motion.State.ToString(),x,y,width,height=h,hostX=r.Left,hostWidth=r.Right-r.Left,hostHeight=r.Bottom-r.Top,foreground=Native.GetForegroundWindow()==hwnd,dpi=scale*96})+"\n");}
     }
@@ -269,7 +274,8 @@ public sealed partial class MainWindow : Window
         if(beforeHeight!=motion.Height||beforeExpansion!=motion.Expansion) { ApplyGeometry(); if(motion.State==PanelState.Collapsed) RestoreFocus(); }
         if(beforeState!=motion.State){SendEvent("panel",new{expanded=motion.State!=PanelState.Collapsed,pinned=motion.Pinned});if(motion.State==PanelState.Collapsed){pendingSearchFocus=false;compactPanel.Fold();UpdateCompactSurface();}}
 
-        if(now/1000!=(now-delta)/1000){UpdateClock();if(primaryWindow)desktop.CheckActiveDisplayFullscreen();if(Environment.GetCommandLineArgs().Contains("--diagnostics")&&now<10000)File.AppendAllText(Path.Combine(controller.Store.DirectoryPath,"layout.ndjson"),System.Text.Json.JsonSerializer.Serialize(new{ms=now,rootWidth=root.ActualWidth,rootHeight=root.ActualHeight,xamlVisible=root.XamlRoot?.IsHostVisible,clockWidth=clock.ActualWidth,clockHeight=clock.ActualHeight,webHeight=web.ActualHeight,visible=Visible,compact=compactHidden?compactStrip?.LayoutSnapshot():null})+"\n");}
+        if(now/1000!=(now-delta)/1000){if(refractedBackdrop is null)UpdateOptics();UpdateClock();if(primaryWindow)desktop.CheckActiveDisplayFullscreen();if(Environment.GetCommandLineArgs().Contains("--diagnostics")&&now<10000)File.AppendAllText(Path.Combine(controller.Store.DirectoryPath,"layout.ndjson"),System.Text.Json.JsonSerializer.Serialize(new{ms=now,rootWidth=root.ActualWidth,rootHeight=root.ActualHeight,xamlVisible=root.XamlRoot?.IsHostVisible,clockWidth=clock.ActualWidth,clockHeight=clock.ActualHeight,webHeight=web.ActualHeight,visible=Visible,compact=compactHidden?compactStrip?.LayoutSnapshot():null})+"\n");}
+        RefreshBackdropContrast(now);
         return Task.CompletedTask;
     }
     void RenderFrame(object? sender,object args)

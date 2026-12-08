@@ -60,7 +60,7 @@ public sealed partial class MainWindow
             var bar = new Grid { Padding = new Thickness(16), ColumnSpacing = 12, Background = Brush("181A1C") };
             bar.ColumnDefinitions.Add(new()); bar.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             var label = new TextBlock { Text = $"Проверка {request.Name}\nПройдите капчу. Перевод продолжится автоматически.", FontFamily = font, FontSize = 14, TextWrapping = TextWrapping.Wrap, Foreground = Brush("F2F4F5") };
-            var cancel = new Button { Content = "Отмена", FontFamily = font, VerticalAlignment = VerticalAlignment.Top };
+            var cancel = new OpticalButton { Content = "Отмена", FontFamily = font, VerticalAlignment = VerticalAlignment.Top };
             cancel.Click += (_, _) => cancellation.Cancel();
             Grid.SetColumn(cancel, 1); bar.Children.Add(label); bar.Children.Add(cancel);
             verificationHeader = bar;

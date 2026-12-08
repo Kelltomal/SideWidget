@@ -55,6 +55,9 @@ public static class Protocol
             "search.query"=>["text"],"search.open"=>["path","reveal"],"quick.open"=>["target"],"quick.power"=>["action"],"diary.draft"=>["text"],"weather.get"=>["city"],"translation.run"=>["text","source","target","provider"],
             "visualizer.settings"=>["enabled","showInHeader","brightness","sensitivity","style"],
             "settings.theme"=>["theme"],
+            "settings.colors"=>["accentColor","tintColor"],
+            "settings.glass"=>["enabled","transparency","blur","refraction","dispersion","gloss","distortImage","fishEye"],
+            "settings.glass.preview"=>["transparency","blur","refraction","dispersion","gloss","fishEye"],
             "settings.clock"=>["clockFontSize","compactStripHeight","showCodexLimits"],
             "clock.fullscreen"=>[],
             "settings.language"=>["language"],
@@ -65,7 +68,7 @@ public static class Protocol
             "remote.configure"=>["enabled","adapterId","port","setupPort","startup"],
             "remote.setup"=>["adapterId","port","setupPort","startup"],
             "remote.decide"=>["id","approved"],"remote.revoke"=>["id"],
-            "settings.save"=>["width","height","hideDelay","openDelay","hotkey","monitor","position","largeMode","order","disabled","theme","visualizer","displayIds","pinnedTools","displayPositions","language","clockFontSize","compactStripHeight","codexShortcut","showCodexLimits"],
+            "settings.save"=>["width","height","hideDelay","openDelay","hotkey","monitor","position","largeMode","order","disabled","theme","visualizer","displayIds","pinnedTools","displayPositions","language","clockFontSize","compactStripHeight","glassEnabled","glass","accentColor","tintColor","codexShortcut","showCodexLimits"],
             _=>throw new CommandFault("unknown_action","Действие не поддерживается")};
         if(c.Params.EnumerateObject().Any(p=>!keys.Contains(p.Name)))throw new CommandFault("schema","Неизвестный параметр");
     }

@@ -59,14 +59,14 @@ public sealed partial class MainWindow
             UpdateCompactStrip(DateTime.Now);
             if(!compactHidden)
             {
-                tooltip?.Hide();Native.ShowWindow(hwnd,0);compactHidden=true;RefreshAudioVisualizerSettings();
+                tooltip?.Hide();Native.ShowWindow(hwnd,0);compactHidden=true;UpdateOptics();RefreshAudioVisualizerSettings();
                 SendEvent("panel",new{expanded=false,pinned=motion.Pinned});
             }
         }
         else
         {
             compactStrip?.Hide();motion.Suspended=false;
-            if(compactHidden){compactHidden=false;Place();Native.ShowWindow(hwnd,4);}
+            if(compactHidden){compactHidden=false;Place();Native.ShowWindow(hwnd,4);UpdateOptics();}
         }
     }
 }

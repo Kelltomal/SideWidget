@@ -1,3 +1,4 @@
+import {useBackdropInk} from './backdropContrast';
 import {ApplicationDropZone} from './ApplicationDropZone';
 import {useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
@@ -22,7 +23,11 @@ import {StartupSettings} from './StartupSettings';
 import {ShareSettings} from './ShareSettings';
 import {DisplaySettings,selectedDisplayIds} from './DisplaySettings';
 import {PhoneRemoteSettings} from './PhoneRemoteSettings';
+import {applyGlassStyles,defaultGlass,GlassSettings} from './GlassSettings';
+import {PaletteSettings} from './PaletteSettings';
 import {ClockSettings} from './ClockSettings';
+import {installOpticalButtons} from './optical-buttons.mjs';
+if(nativeAvailable)document.documentElement.dataset.desktop='true';
 import {CodexPanel} from './CodexPanel';
 import {SiteMonitorPanel} from './SiteMonitorPanel';
 
@@ -47,6 +52,8 @@ export function App(){
  const [layoutEditing,setLayoutEditing]=useState(false);const layoutEditingRef=useRef(false);layoutEditingRef.current=layoutEditing;
  function editLayout(value:boolean){layoutEditingRef.current=value;setLayoutEditing(value);if(nativeAvailable)void invoke('shell.editing',{value}).catch(()=>{});}
  useEffect(()=>installMotionInput(document.documentElement),[]);
+ const [glassBlurAvailable,setGlassBlurAvailable]=useState(true);
+ const [glassOpticalAvailable,setGlassOpticalAvailable]=useState(true);
  const [state,setRawState]=useState<Snapshot>(readPreviewState);const [page,setPage]=useState('home');const [expanded,setExpanded]=useState(true);const [pinned,setPinned]=useState(false);const [startupError,setStartupError]=useState('');const main=useRef<HTMLElement>(null);const pageRef=useRef(page);pageRef.current=page;
  useLocale();
  useLayoutEffect(()=>{
@@ -70,6 +77,11 @@ export function App(){
  useEffect(()=>{
   if(nativeAvailable)void invoke<Snapshot>('bridge.ready').then(value=>{setState(value);setHomeReady(true);}).catch(e=>setStartupError(e.message));
   return bridge.subscribe(event=>{
+   if(event.type==='shell.glass'){
+    document.documentElement.dataset.liveGlass=String(event.data?.active===true);
+    setGlassBlurAvailable(event.data?.blurAvailable!==false);
+    setGlassOpticalAvailable(event.data?.opticalAvailable!==false);
+   }
    if(event.type==='panel'){setPinned(event.data.pinned);setExpanded(event.data.expanded);if(!event.data.expanded)setSearchRequest(null);}
    if(event.type==='search.focus'){returnToSearch.current=false;go('home');setExpanded(true);setSearchRequest(event.data.id);}
    if(event.type==='settings.changed')setRawState(current=>normalizeState({...current,settings:event.data.settings}));
@@ -103,7 +115,13 @@ export function App(){
  useEffect(()=>{if(!expanded)return;const timer=setInterval(()=>setMinute(value=>value+1),60000);return()=>clearInterval(timer);},[expanded]);
  useEffect(()=>{function escape(event:KeyboardEvent){if(event.key!=='Escape'||event.defaultPrevented||document.querySelector('dialog[open]'))return;if(pageRef.current!=='home'){event.preventDefault();go('home');}else shell('shell.collapse');}window.addEventListener('keydown',escape);return()=>window.removeEventListener('keydown',escape);},[]);
  const localProps={state,setState};
- useTheme(state.settings.theme??'dark');
+ useTheme(state.settings.theme??'dark',state.settings.accentColor,state.settings.tintColor);
+ useBackdropInk(expanded);
+ const glass={...defaultGlass,...state.settings.glass};
+ useLayoutEffect(()=>{
+  applyGlassStyles(glass);
+ },[glass.transparency,glass.refraction,glass.gloss,glass.distortImage]);
+
  const visibleTools=tools.filter(([id])=>!state.settings.disabled.includes(id));
  const pinnedTools=state.settings.disabled.includes('tools')?[]:(state.settings.pinnedTools??defaultPinnedTools)
   .flatMap(id=>visibleTools.filter(([tool])=>tool===id));
@@ -139,14 +157,14 @@ export function App(){
    {page==='translation'&&<Translation active={expanded} sessionText={[translationText,setTranslationText]} sessionResult={[translationResult,setTranslationResult]}/>}{page==='currency'&&<Currency/>}{page==='diary'&&<Diary {...localProps}/>}
    {page==='apps'&&<Apps {...localProps}/>}{page==='audio'&&<div className="stack"><Audio expanded={expanded}/><PhoneRemoteSettings active={expanded}/></div>}{page==='calendar'&&<Calendar/>}{page==='weather'&&<Weather/>}
    {page==='music'&&<Music expanded={expanded} openAudio={()=>go('audio')}/>}
-   {page==='system'&&<div className="stack"><Internet expanded={expanded}/><Metrics expanded={expanded}/></div>}{page==='quick'&&<QuickActions/>}{page==='settings'&&<SettingsPage state={state} setState={setState}/>}
+   {page==='system'&&<div className="stack"><Internet expanded={expanded}/><Metrics expanded={expanded}/></div>}{page==='quick'&&<QuickActions/>}{page==='settings'&&<SettingsPage state={state} setState={setState} glassBlurAvailable={glassBlurAvailable} glassOpticalAvailable={glassOpticalAvailable}/>}
    </div>
    {(page==='home'||page==='settings')&&state.appVersion&&<footer className="app-version"><small>{t('Версия {version}',{version:state.appVersion})}</small></footer>}
   </main>
   <StartupUpdate/>
  </div></ApplicationDropZone>;
 }
-export function SettingsPage({state,setState}:{state:Snapshot;setState:(state:Snapshot)=>void}) {
+export function SettingsPage({state,setState,glassBlurAvailable=true,glassOpticalAvailable=true}:{state:Snapshot;setState:(state:Snapshot)=>void;glassBlurAvailable?:boolean;glassOpticalAvailable?:boolean}) {
  const [settings,setSettings]=useState(state.settings);const {error,busy,run}=useAction();const [saved,setSaved]=useState(false);
  const [positionChanges,setPositionChanges]=useState<Record<string,number>>({});
  const previousSettings=useRef(state.settings);
@@ -174,7 +192,7 @@ export function SettingsPage({state,setState}:{state:Snapshot;setState:(state:Sn
   setState(next);
   setSettings(current=>({...current,language:next.settings.language}));
  });}
- return <form className="stack settings" onSubmit={e=>{e.preventDefault();void save();}}><label>{t('Язык приложения')}<select value={state.settings.language??'system'} disabled={busy} onChange={event=>void changeLanguage(event.target.value as LanguagePreference)}><option value="system">{t('Язык Windows')}</option>{Object.entries(languageNames).map(([id,name])=><option key={id} value={id} lang={id}>{name}</option>)}</select></label><ClockSettings state={state} disabled={busy} onSaved={setState}/><StartupSettings/><h2 id="theme-label">{t("Оформление")}</h2><div className="theme-options" role="group" aria-labelledby="theme-label">{([['dark','Тёмная'],['light','Светлая'],['system','Как в Windows']] as const).map(([theme,label])=><button type="button" key={theme} aria-pressed={(state.settings.theme??'dark')===theme} disabled={busy} onClick={()=>void changeTheme(theme)}>{t(label)}</button>)}</div><small>{t("Тема применяется и сохраняется сразу. «Как в Windows» следует системной теме приложений.")}</small><VisualizerSettingsPanel value={state.settings.visualizer??defaultVisualizer} onPreviewSaved={visualizer=>{setState({...state,settings:{...state.settings,visualizer}});setSettings(current=>({...current,visualizer}));}} onSaved={next=>{setState(next);setSettings(current=>({...current,visualizer:next.settings.visualizer}));}}/><h2>{t("Размер и положение")}</h2><div className="form-row"><label>{t("Ширина шапки, DIP")}<input type="number" min={360} max={900} required value={settings.width} onChange={e=>field('width',Number(e.target.value))}/></label><label>{t("Высота, DIP")}<input type="number" min={360} max={1200} required value={settings.height} onChange={e=>field('height',Number(e.target.value))}/></label></div><small>{t("При открытии ширина увеличивается на 40% с каждой стороны. У края экрана панель сдвигается внутрь.")}</small>
+ return <form className="stack settings" onSubmit={e=>{e.preventDefault();void save();}}><label>{t('Язык приложения')}<select value={state.settings.language??'system'} disabled={busy} onChange={event=>void changeLanguage(event.target.value as LanguagePreference)}><option value="system">{t('Язык Windows')}</option>{Object.entries(languageNames).map(([id,name])=><option key={id} value={id} lang={id}>{name}</option>)}</select></label><ClockSettings state={state} disabled={busy} onSaved={setState}/><StartupSettings/><h2 id="theme-label">{t("Оформление")}</h2><div className="theme-options" role="group" aria-labelledby="theme-label">{([['dark','Тёмная'],['light','Светлая'],['ocean','Океан'],['violet','Сумерки'],['system','Как в Windows']] as const).map(([theme,label])=><button type="button" key={theme} aria-pressed={(state.settings.theme??'dark')===theme} disabled={busy} onClick={()=>void changeTheme(theme)}>{t(label)}</button>)}</div><small>{t("Тема применяется и сохраняется сразу. «Как в Windows» следует системной теме приложений.")}</small><PaletteSettings state={state} disabled={busy} onSaved={next=>{setState(next);setSettings(current=>({...current,accentColor:next.settings.accentColor,tintColor:next.settings.tintColor}));}}/><GlassSettings state={state} disabled={busy} blurAvailable={glassBlurAvailable} opticalAvailable={glassOpticalAvailable} onSaved={next=>{setState(next);setSettings(current=>({...current,glass:next.settings.glass,glassEnabled:next.settings.glassEnabled}));}}/><VisualizerSettingsPanel value={state.settings.visualizer??defaultVisualizer} onPreviewSaved={visualizer=>{setState({...state,settings:{...state.settings,visualizer}});setSettings(current=>({...current,visualizer}));}} onSaved={next=>{setState(next);setSettings(current=>({...current,visualizer:next.settings.visualizer}));}}/><h2>{t("Размер и положение")}</h2><div className="form-row"><label>{t("Ширина шапки, DIP")}<input type="number" min={360} max={900} required value={settings.width} onChange={e=>field('width',Number(e.target.value))}/></label><label>{t("Высота, DIP")}<input type="number" min={360} max={1200} required value={settings.height} onChange={e=>field('height',Number(e.target.value))}/></label></div><small>{t("При открытии ширина увеличивается на 40% с каждой стороны. У края экрана панель сдвигается внутрь.")}</small>
   <DisplaySettings settings={{...settings,displayPositions:{...settings.displayPositions,...positionChanges}}} displays={state.displays??[]} onChange={ids=>field('displayIds',ids)} onPositionChange={(id,position)=>{setSaved(false);setPositionChanges(current=>({...current,[id]:position}));}}/>
   <label className="checkbox"><input type="checkbox" checked={settings.largeMode} onChange={e=>field('largeMode',e.target.checked)}/>{t("Крупный текст и элементы управления")}</label>
   <h2>{t("Раскрытие")}</h2><div className="form-row"><label>{t("Задержка открытия, мс")}<input type="number" min={0} max={2000} required value={settings.openDelay} onChange={e=>field('openDelay',Number(e.target.value))}/></label><label>{t("Задержка скрытия, мс")}<input type="number" min={200} max={5000} required value={settings.hideDelay} onChange={e=>field('hideDelay',Number(e.target.value))}/></label></div><label>{t("Горячая клавиша")}<input value={settings.hotkey} required maxLength={60} placeholder="Ctrl+Alt+Space" onChange={e=>field('hotkey',e.target.value)}/></label><small>{t("Если сочетание занято, Windows вернёт ошибку при сохранении.")}</small>
@@ -185,5 +203,8 @@ export function SettingsPage({state,setState}:{state:Snapshot;setState:(state:Sn
  <ShareSettings/><UpdateSettings/></form>;
 }
 const rootElement=document.getElementById('root');
-if(rootElement)createRoot(rootElement).render(<App/>);
+if(rootElement){
+ installOpticalButtons();
+ createRoot(rootElement).render(<App/>);
+}
 

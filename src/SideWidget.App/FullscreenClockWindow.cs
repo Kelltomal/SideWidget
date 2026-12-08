@@ -32,7 +32,7 @@ sealed class FullscreenClockWindow : Window
         clockSurface.Children.Add(new Viewbox{Child=time,Margin=new Thickness(32,64,32,64),Stretch=Stretch.Uniform});
         clockSurface.Tapped+=(_,_)=>Close();
         surface.Children.Add(clockSurface);
-        var exit=new Button
+        var exit=new OpticalButton
         {
             Content=DesktopLanguage.Text("Выйти из полноэкранного режима"),
             HorizontalAlignment=HorizontalAlignment.Right,

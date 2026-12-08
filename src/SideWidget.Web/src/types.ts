@@ -10,7 +10,11 @@ export type Settings = {
   displayPositions?:Record<string,number>|null;
   pinnedTools?:string[]|null;
   visualizer?:VisualizerOptions;
-  theme?:'dark'|'light'|'system';
+  theme?:'dark'|'light'|'system'|'ocean'|'violet';
+  accentColor?:string|null;
+  tintColor?:string|null;
+  glassEnabled?:boolean;
+  glass?:{transparency:number;blur:number;refraction:number;dispersion:number;gloss:number;distortImage?:boolean;fishEye?:number};
   width:number; height:number; hideDelay:number; openDelay:number; hotkey:string;
   monitor:number; position:number; largeMode:boolean; order:string[]; disabled:string[];
 };

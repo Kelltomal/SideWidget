@@ -44,6 +44,17 @@ foreach(var theme in new[]{"dark","light","system"}){
 }
 Check(JsonSerializer.Deserialize<Preferences>("{}",Protocol.Json)!.Theme=="dark","existing settings default dark");
 var oldClockSettings=JsonSerializer.Deserialize<Preferences>("{}",Protocol.Json)!;
+Check(GlassAppearance.Default==new GlassAppearance(87,17,0,0,0,true,14),"glass defaults match the reference");
+using (var glassPatch=System.Text.Json.JsonDocument.Parse("{\"blur\":60}"))
+{
+    var existingGlass=new GlassAppearance(72,25,18,12,10,false,0);
+    var glass=existingGlass.Apply(glassPatch.RootElement);
+    glass.Validate();
+    Check(glass==existingGlass with {Blur=60},"changing blur preserves the rest of the saved appearance");
+    var preferences=new Preferences(GlassEnabled:false,Glass:glass);
+    var restored=System.Text.Json.JsonSerializer.Deserialize<Preferences>(System.Text.Json.JsonSerializer.Serialize(preferences,Protocol.Json),Protocol.Json);
+    Check(restored is {GlassEnabled:false}&&restored.Glass==glass,"glass preferences survive JSON round trip");
+}
 Check(oldClockSettings.ClockFontSize==22&&oldClockSettings.ClockHeaderHeight==52&&oldClockSettings.CompactClockHeight==23,"old profiles keep clock geometry");
 var largerClock=oldClockSettings with{ClockFontSize=34,CompactStripHeight=60};
 var restoredClock=JsonSerializer.Deserialize<Preferences>(JsonSerializer.Serialize(largerClock,Protocol.Json),Protocol.Json)!;

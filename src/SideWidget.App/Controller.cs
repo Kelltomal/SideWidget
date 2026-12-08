@@ -77,6 +77,27 @@ sealed partial class Controller
                 case "shell.editing":Shell(p.GetProperty("value").GetBoolean()?"editing":"idle");return new{};
                 case "shell.tooltip":Tooltip(p.GetProperty("visible").GetBoolean()?TooltipContent.Read(p):null);return new{};
                 case "settings.theme":var themed=Settings with{Theme=Text("theme",16)};themed.Validate();state.SaveSettings(themed);ThemeChanged(themed.Theme);return Snapshot();
+                case "settings.colors":
+                    var colors=Settings with
+                    {
+                        AccentColor=AppearanceColor.Read(p,"accentColor",Settings.AccentColor),
+                        TintColor=AppearanceColor.Read(p,"tintColor",Settings.TintColor)
+                    };
+                    if(colors!=Settings)state.SaveSettings(colors);
+                    return Snapshot();
+                case "settings.glass":
+                    var enabled=Settings.GlassEnabled;
+                    if(p.TryGetProperty("enabled",out var glass))
+                    {
+                        if(glass.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                            throw new CommandFault("schema","Проверьте поле «enabled»");
+                        enabled=glass.GetBoolean();
+                    }
+                    var appearance=(Settings.Glass??GlassAppearance.Default).Apply(p);
+                    appearance.Validate();
+                    var glassSettings=Settings with{GlassEnabled=enabled,Glass=appearance};
+                    if(glassSettings!=Settings)state.SaveSettings(glassSettings);
+                    return Snapshot();
                 case "settings.clock":
                     var clockSettings=Settings with
                     {
@@ -103,6 +124,7 @@ sealed partial class Controller
                     var positionChanges=settings.DisplayPositions;
                     settings=settings with{DisplayPositions=previousSettings.DisplayPositions,Language=previousSettings.Language,
                         ClockFontSize=previousSettings.ClockFontSize,CompactStripHeight=previousSettings.CompactStripHeight,
+                        GlassEnabled=previousSettings.GlassEnabled,Glass=previousSettings.Glass,AccentColor=previousSettings.AccentColor,TintColor=previousSettings.TintColor,
                         ShowCodexLimits=previousSettings.ShowCodexLimits};
                     if(positionChanges is not null)
                         foreach(var entry in positionChanges)settings=settings.WithDisplayPosition(entry.Key,entry.Value);

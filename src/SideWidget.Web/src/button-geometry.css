@@ -1,0 +1,8 @@
+:root {
+  --button-radius: 10px;
+  --button-round-radius: 50%;
+}
+
+.square-icon-button {
+  padding-inline: max(0px, calc((var(--button-size) - var(--button-icon-size)) / 2));
+}

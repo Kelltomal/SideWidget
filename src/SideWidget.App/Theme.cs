@@ -1,3 +1,4 @@
+using SideWidget.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
@@ -36,6 +37,7 @@ public sealed partial class MainWindow
     readonly UISettings themeSettings=new();
     readonly ThemeAnimator themeAnimator=new();
     bool? currentLightTheme;
+    string? currentPalette,currentAccent,currentTint;
     bool SystemLightTheme(){var color=themeSettings.GetColorValue(UIColorType.Background);return color.R*.299+color.G*.587+color.B*.114>128;}
     void InitializeTheme()
     {
@@ -50,14 +52,28 @@ public sealed partial class MainWindow
     });
     void ApplyTheme(bool animate=true)
     {
-        var light=controller.Settings.Theme=="light"||controller.Settings.Theme=="system"&&SystemLightTheme();
-        if(currentLightTheme==light)return;currentLightTheme=light;
+        var theme=controller.Settings.Theme;
+        var light=theme=="light"||theme=="system"&&SystemLightTheme();
+        var accent=controller.Settings.AccentColor;
+        var tint=controller.Settings.TintColor;
+        if(currentLightTheme==light&&currentPalette==theme&&currentAccent==accent&&currentTint==tint)return;
+        currentAccent=accent;currentTint=tint;
+        currentLightTheme=light;currentPalette=theme;
         root.RequestedTheme=light?ElementTheme.Light:ElementTheme.Dark;
         clock.Foreground??=Brush("F2F4F5");
-        var targets=new List<(SolidColorBrush,string)>{((SolidColorBrush)root.Background,light?"F4F5F6":"181A1C"),((SolidColorBrush)clock.Foreground,light?"20262C":"F2F4F5"),((SolidColorBrush)day.Foreground,light?"59636E":"A9B1BA"),((SolidColorBrush)date.Foreground,light?"59636E":"A9B1BA"),((SolidColorBrush)timerTint.Background,light?"455D74":"B6C3D0")};
+        var (background,secondary)=theme switch
+        {
+            "ocean" => ("142C36", "B7DCE4"),
+            "violet" => ("2C213C", "DDD1EB"),
+            _ => light ? ("E8F0F9", "445872") : ("1B253B", "CED9EA")
+        };
+        if(AppearanceColor.IsValid(tint)&&tint is not null)background=AppearanceColor.Mix(background,tint,22);
+        var accentHex=AppearanceColor.IsValid(accent)&&accent is not null
+            ? AppearanceColor.Mix(light?"000000":"FFFFFF",accent,45)
+            : light?"455D74":"93ACC6";
+        var targets=new List<(SolidColorBrush,string)>{((SolidColorBrush)root.Background,background),(panelBackground,background),((SolidColorBrush)clock.Foreground,light?"20262C":"F2F4F5"),((SolidColorBrush)day.Foreground,secondary),((SolidColorBrush)date.Foreground,secondary),((SolidColorBrush)timerTint.Background,accentHex),(gripBrush,accentHex)};
         if(resizeGrip.Children[0] is Microsoft.UI.Xaml.Controls.TextBlock resize)targets.Add(((SolidColorBrush)resize.Foreground,light?"59636E":"A9B1BA"));
         themeAnimator.Apply(animate&&!ReducedMotion(),targets.ToArray());
-        web.DefaultBackgroundColor=light?Color.FromArgb(255,244,245,246):Color.FromArgb(255,24,26,28);
         tooltip?.ApplyTheme(light,animate&&!ReducedMotion());
         RefreshAudioVisualizerSettings();
     }

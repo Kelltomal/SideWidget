@@ -20,6 +20,7 @@ internal sealed partial class CompactStripWindow : IDisposable
     double scale=1;
     double timerProgress;
     int fontSize;
+    byte backgroundAlpha;
     bool light,visible,ringing;
     readonly string fontPath=Path.Combine(AppContext.BaseDirectory,"Assets","Fonts","MedeoSans.ttf");
     readonly bool fontLoaded;
@@ -31,7 +32,7 @@ internal sealed partial class CompactStripWindow : IDisposable
         Handle=CreateWindowExW(0x080800A8,"STATIC",DesktopLanguage.Text("SideWidget — время и дата"),0x80000100,
             0,0,1,1,0,0,0,0); // NOACTIVATE | LAYERED | TRANSPARENT | TOOLWINDOW | TOPMOST
         if(Handle==0)throw new Win32Exception(Marshal.GetLastWin32Error());
-        if(!Native.SetWindowSubclass(Handle,procedure,1,0)||!SetLayeredWindowAttributes(Handle,0,CompactPanel.Alpha,2))
+        if(!Native.SetWindowSubclass(Handle,procedure,1,0))
         {
             var error=Marshal.GetLastWin32Error();DestroyWindow(Handle);throw new Win32Exception(error);
         }
@@ -44,11 +45,13 @@ internal sealed partial class CompactStripWindow : IDisposable
         var nextRinging=timer?.Ringing==true;
         var nextProgress=timer?.Progress??0;
         var nextFontSize=settings.CompactClockFontSize;
-        var changed=text!=label||scale!=dpiScale||light!=lightTheme||ringing!=nextRinging||
+        var appearance=settings.Glass??GlassAppearance.Default;
+        var nextAlpha=settings.GlassEnabled?(byte)Math.Round(255*(1-appearance.Transparency/100d)):byte.MaxValue;
+        var changed=backgroundAlpha!=nextAlpha||text!=label||scale!=dpiScale||light!=lightTheme||ringing!=nextRinging||
             timerProgress!=nextProgress||fontSize!=nextFontSize;
         var nextHeight=(int)Math.Round(settings.CompactClockHeight*dpiScale);
         var moved=left!=bounds.Left||this.top!=top||width!=bounds.Width||height!=nextHeight;
-        text=label;scale=dpiScale;light=lightTheme;timerProgress=nextProgress;fontSize=nextFontSize;
+        backgroundAlpha=nextAlpha;text=label;scale=dpiScale;light=lightTheme;timerProgress=nextProgress;fontSize=nextFontSize;
         left=bounds.Left;this.top=top;width=bounds.Width;height=nextHeight;
         if(ringing!=nextRinging){ringing=nextRinging;RefreshLanguage();}
         if(mouseHook==0)
@@ -86,15 +89,53 @@ internal sealed partial class CompactStripWindow : IDisposable
     {
         var dc=BeginPaint(window,out var paint);
         if(dc==0)return;
-        nint brush=0,progressBrush=0,font=0,oldFont=0;
         try
         {
             GetClientRect(window,out var bounds);
+            if(bounds.Right<=0||bounds.Bottom<=0)return;
+            var foreground=light?0x002C2620u:0x00F5F4F2u;
+            if(!useLegacyPaint)
+            {
+                try
+                {
+                    if(compactSurface?.Width!=bounds.Right||compactSurface.Height!=bounds.Bottom)
+                    {
+                        compactSurface?.Dispose();
+                        compactSurface=null;
+                        compactSurface=new CompactSurface(bounds.Right,bounds.Bottom);
+                    }
+                    PaintBackground(compactSurface.Background,bounds,paintSpectrum:false);
+                    var spectrumOpacity=SpectrumOpacity();
+                    if(spectrumOpacity>0)
+                    {
+                        compactSurface.ClearSpectrum();
+                        PaintSpectrum(compactSurface.Spectrum,bounds,opacity:1);
+                    }
+                    compactSurface.ClearInk();
+                    PaintForeground(compactSurface.Ink,bounds,0xFFFFFF,mask:true);
+                    if(compactSurface.Present(window,foreground,ringing?(byte)Math.Max(192,(int)backgroundAlpha):backgroundAlpha,spectrumOpacity))return;
+                }
+                catch(Win32Exception) { }
+                useLegacyPaint=true;
+                compactSurface?.Dispose();compactSurface=null;
+                SetLayeredWindowAttributes(window,0,235,2);
+            }
+            PaintBackground(dc,bounds,paintSpectrum:true);
+            PaintForeground(dc,bounds,foreground,mask:false);
+        }
+        finally{EndPaint(window,ref paint);}
+    }
+
+    void PaintBackground(nint dc,Native.Rect bounds,bool paintSpectrum)
+    {
+        nint brush=0,progressBrush=0;
+        try
+        {
             var background=ringing
                 ?(light?0x00F1EFEdu:0x00322E2B)
                 :(light?0x00F6F5F4u:0x001C1A18u);
             brush=CreateSolidBrush(background);FillRect(dc,ref bounds,brush);
-            PaintSpectrum(dc,bounds);
+            if(paintSpectrum)PaintSpectrum(dc,bounds,SpectrumOpacity()/255d);
             if(timerProgress>0)
             {
                 var progress=bounds;
@@ -103,10 +144,22 @@ internal sealed partial class CompactStripWindow : IDisposable
                 progressBrush=CreateSolidBrush(light?0x0085807Au:0x00D0C3B6u);
                 FillRect(dc,ref progress,progressBrush);
             }
-            SetBkMode(dc,1);SetTextColor(dc,light?0x002C2620u:0x00F5F4F2u);
-            var face=DesktopLanguage.Language switch{"zh-CN"=>"Microsoft YaHei UI","ja"=>"Yu Gothic UI",_=>"Medeo Sans"};
-            font=CreateFontW(-(int)Math.Round(fontSize*scale),0,0,0,500,0,0,0,1,0,0,4,0,face);
-            if(font!=0)oldFont=SelectObject(dc,font);
+        }
+        finally
+        {
+            if(progressBrush!=0)DeleteObject(progressBrush);
+            if(brush!=0)DeleteObject(brush);
+        }
+    }
+
+    void PaintForeground(nint dc,Native.Rect bounds,uint foreground,bool mask)
+    {
+        SetBkMode(dc,1);SetTextColor(dc,foreground);
+        var face=DesktopLanguage.Language switch{"zh-CN"=>"Microsoft YaHei UI","ja"=>"Yu Gothic UI",_=>"Medeo Sans"};
+        var font=CreateFontW(-(int)Math.Round(fontSize*scale),0,0,0,550,0,0,0,1,0,0,4,0,face);
+        var oldFont=font!=0?SelectObject(dc,font):0;
+        try
+        {
             bounds.Left+=(int)Math.Round(12*scale);bounds.Right-=(int)Math.Round(12*scale);
             var displayText=centeredClock??text;
             var contentRight=PaintCodexQuota(dc,bounds,displayText);
@@ -123,17 +176,16 @@ internal sealed partial class CompactStripWindow : IDisposable
         {
             if(oldFont!=0)SelectObject(dc,oldFont);
             if(font!=0)DeleteObject(font);
-            if(progressBrush!=0)DeleteObject(progressBrush);
-            if(brush!=0)DeleteObject(brush);
-            EndPaint(window,ref paint);
         }
     }
+
     public void Dispose()
     {
         spectrumDisposed=true;StopSpectrumAnimation();
         ReplayPendingClick();
         StopObserving();
         DestroyWindow(Handle);
+        compactSurface?.Dispose();
         if(fontLoaded)RemoveFontResourceExW(fontPath,0x10,0);
         GC.KeepAlive(procedure);
         GC.KeepAlive(mouseProcedure);

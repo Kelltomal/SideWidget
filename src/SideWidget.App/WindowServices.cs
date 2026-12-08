@@ -79,7 +79,7 @@ public sealed partial class MainWindow
         if(closing)return;
         RefreshNativeLanguage();
         UpdateClock();
-        RefreshAudioVisualizerSettings();ApplyTheme();Place();
+        RefreshAudioVisualizerSettings();ApplyTheme();ApplyGlass();Place();
         if(motion.State!=PanelState.Collapsed){motion.Target(true,MaximumHeight(),true);ApplyGeometry();}
         UpdateCompactSurface();
     }
@@ -238,11 +238,17 @@ public sealed partial class MainWindow
                     RecordOpening("hotkey.searchFocused",searchOpenedAt,focusedId);
                 }
             }
+            else if(command.ActionId=="settings.glass.preview")
+            {
+                PreviewGlass(command.Params);
+            }
             else
             {
                 var data=await controller.Handle(command);
+                if(command.ActionId=="settings.glass")ClearGlassPreview(redraw:false);
+                if(command.ActionId=="bridge.ready")ClearGlassPreview();
                 Send(new{protocolVersion=1,requestId=command.RequestId,status="result",data});
-                if(command.ActionId is "settings.save" or "settings.theme" or "settings.clock" or "settings.language" or "visualizer.settings" or "history.add" or "history.delete" or "history.clear" or "color.remember" or "units.favorite" or "diary.draft" or "apps.undo" or "apps.add" or "apps.pickWindow" or "apps.icon" or "apps.remove" or "apps.rename" or "apps.reorder")desktop.Synchronize(this);
+                if(command.ActionId is "settings.save" or "settings.theme" or "settings.colors" or "settings.glass" or "settings.clock" or "settings.language" or "visualizer.settings" or "history.add" or "history.delete" or "history.clear" or "color.remember" or "units.favorite" or "diary.draft" or "apps.undo" or "apps.add" or "apps.pickWindow" or "apps.icon" or "apps.remove" or "apps.rename" or "apps.reorder")desktop.Synchronize(this);
                 if(command.ActionId is "updates.skip" or "updates.defer")
                 {
                     startupUpdateOffer=null;
@@ -250,6 +256,7 @@ public sealed partial class MainWindow
                 }
                 if(command.ActionId=="bridge.ready")
                 {
+                    SendGlassStatus();
                     SendEvent("panel",new{expanded=motion.State!=PanelState.Collapsed,pinned=motion.Pinned});
                     SendSearchFocus();
                     if(startupError!=null)SendEvent("notice",new{message=DesktopLanguage.Text(startupError)});
@@ -268,15 +275,15 @@ public sealed partial class MainWindow
         // Keep protected input in a native view constrained to the real client area,
         // with the WebView hidden until the form has completed.
         var completion=new TaskCompletionSource<ContentDialogResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var layout=new Grid{Padding=new Thickness(20),RowSpacing=16,Background=root.Background,RequestedTheme=root.RequestedTheme,TabFocusNavigation=Microsoft.UI.Xaml.Input.KeyboardNavigationMode.Cycle};
+        var layout=new Grid{Padding=new Thickness(20),RowSpacing=16,Background=panelBackground,RequestedTheme=root.RequestedTheme,TabFocusNavigation=Microsoft.UI.Xaml.Input.KeyboardNavigationMode.Cycle};
         layout.RowDefinitions.Add(new(){Height=GridLength.Auto});layout.RowDefinitions.Add(new(){Height=new GridLength(1,GridUnitType.Star)});layout.RowDefinitions.Add(new(){Height=GridLength.Auto});
         var title=new TextBlock{Text=dialog.Title?.ToString()??"SideWidget",FontFamily=dialog.FontFamily,FontSize=20,TextWrapping=TextWrapping.Wrap};layout.Children.Add(title);
         var content=dialog.Content;dialog.Content=null;
         var scroll=new ScrollViewer{Content=content,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};Grid.SetRow(scroll,1);layout.Children.Add(scroll);
         var buttons=new Grid{ColumnSpacing=8};buttons.ColumnDefinitions.Add(new());buttons.ColumnDefinitions.Add(new());
-        var save=new Button{Content=dialog.PrimaryButtonText,FontFamily=dialog.FontFamily,HorizontalAlignment=HorizontalAlignment.Stretch,IsEnabled=dialog.IsPrimaryButtonEnabled};
+        var save=new OpticalButton{Content=dialog.PrimaryButtonText,FontFamily=dialog.FontFamily,HorizontalAlignment=HorizontalAlignment.Stretch,IsEnabled=dialog.IsPrimaryButtonEnabled};
         var enabledToken=dialog.RegisterPropertyChangedCallback(ContentDialog.IsPrimaryButtonEnabledProperty,(_,_)=>save.IsEnabled=dialog.IsPrimaryButtonEnabled);
-        var cancel=new Button{Content=dialog.CloseButtonText,FontFamily=dialog.FontFamily,HorizontalAlignment=HorizontalAlignment.Stretch};
+        var cancel=new OpticalButton{Content=dialog.CloseButtonText,FontFamily=dialog.FontFamily,HorizontalAlignment=HorizontalAlignment.Stretch};
         save.Click+=(_,_)=>completion.TrySetResult(ContentDialogResult.Primary);cancel.Click+=(_,_)=>completion.TrySetResult(ContentDialogResult.None);
         Grid.SetColumn(cancel,1);buttons.Children.Add(save);buttons.Children.Add(cancel);Grid.SetRow(buttons,2);layout.Children.Add(buttons);
         layout.KeyDown+=(_,e)=>{if(e.Key==Windows.System.VirtualKey.Escape){e.Handled=true;completion.TrySetResult(ContentDialogResult.None);}};

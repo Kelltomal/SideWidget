@@ -129,12 +129,15 @@ internal sealed partial class CompactStripWindow
         InvalidateRect(Handle, 0, false);
     }
 
-    void PaintSpectrum(nint dc, Native.Rect bounds)
+    void PaintSpectrum(nint dc, Native.Rect bounds, double opacity)
     {
-        if (!spectrumDrawing || spectrumDisposed || !visible) return;
-        var width = bounds.Right - bounds.Left;
+        if (opacity <= 0) return;
+        var fullWidth = bounds.Right - bounds.Left;
         var height = bounds.Bottom - bounds.Top;
-        if (width <= 0 || height <= 0) return;
+        if (fullWidth <= 0 || height <= 0) return;
+        var inset = Math.Min(24 * scale, fullWidth * .05);
+        var left = bounds.Left + inset;
+        var width = fullWidth - 2 * inset;
         var saved = SaveDCSpectrum(dc);
         if (saved == 0) return;
         try
@@ -143,13 +146,14 @@ internal sealed partial class CompactStripWindow
             if (spectrumOptions.Style == "bars")
             {
                 var step = width / (double)SpectrumBandCount;
+                var barWidth = Math.Max(1, step - 2 * scale);
                 for (var i = 0; i < SpectrumBandCount; i++)
                 {
                     var amplitude = height * .38 * spectrumDisplayed[i];
-                    var x = bounds.Left + step * i;
-                    RectangleSpectrum(dc, (int)Math.Round(x + scale),
+                    var x = left + step * i + (step - barWidth) / 2;
+                    RectangleSpectrum(dc, (int)Math.Round(x),
                         (int)Math.Round(bounds.Top + height / 2d - amplitude),
-                        (int)Math.Round(x + Math.Max(scale, step - scale)),
+                        (int)Math.Round(x + barWidth),
                         (int)Math.Round(bounds.Top + height / 2d + amplitude));
                 }
             }
@@ -162,7 +166,7 @@ internal sealed partial class CompactStripWindow
                     var t = position - band;
                     var smooth = t * t * (3 - 2 * t);
                     var level = SpectrumLevel(band) * (1 - smooth) + SpectrumLevel(band + 1) * smooth;
-                    var x = bounds.Left + width * i / (double)(SpectrumSamples - 1);
+                    var x = left + width * i / (double)(SpectrumSamples - 1);
                     var amplitude = height * .38 * level;
                     spectrumPolygon[i] = new() { X = (int)Math.Round(x), Y = (int)Math.Round(bounds.Top + height / 2d - amplitude) };
                     spectrumPolygon[spectrumPolygon.Length - i - 1] = new() { X = (int)Math.Round(x), Y = (int)Math.Round(bounds.Top + height / 2d + amplitude) };
@@ -170,7 +174,6 @@ internal sealed partial class CompactStripWindow
                 PolygonSpectrum(dc, spectrumPolygon, spectrumPolygon.Length);
             }
             if (!EndPathSpectrum(dc) || !SelectClipPathSpectrum(dc, 1)) return; // RGN_AND
-            var opacity = SpectrumBrightness() * (light ? .15 : .35);
             spectrumGradient[0] = SpectrumColor(bounds.Left, bounds.Top, 246, 99, 75, opacity);
             spectrumGradient[1] = SpectrumColor(bounds.Right, bounds.Bottom, 137, 91, 225, opacity);
             GradientFillSpectrum(dc, spectrumGradient, 2, spectrumGradientRect, 1, 1); // GRADIENT_FILL_RECT_V
@@ -181,10 +184,14 @@ internal sealed partial class CompactStripWindow
     double SpectrumLevel(int band)
     {
         var level = (spectrumDisplayed[Math.Max(0, band - 1)] + spectrumDisplayed[band] * 2 + spectrumDisplayed[Math.Min(SpectrumBandCount - 1, band + 1)]) / 4;
-        return level * (band == 0 || band == SpectrumBandCount - 1 ? .2 : 1);
+        return band == 0 || band == SpectrumBandCount - 1 ? 0 : level;
     }
 
     double SpectrumBrightness() => double.IsFinite(spectrumOptions.Brightness) ? Math.Clamp(spectrumOptions.Brightness, 0, 1) : .35;
+
+    byte SpectrumOpacity() => spectrumDrawing && !spectrumDisposed && visible
+        ? (byte)Math.Round(255 * SpectrumBrightness() * (light ? .15 : .35))
+        : (byte)0;
 
     SpectrumVertex SpectrumColor(int x, int y, byte r, byte g, byte b, double opacity)
     {
