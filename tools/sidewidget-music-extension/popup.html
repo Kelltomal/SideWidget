@@ -16,12 +16,25 @@
     <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
     <symbol id="sound" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3Zm13-2a7 7 0 0 1 0 10"/></symbol>
     <symbol id="muted" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3Zm13 0 6 6m0-6-6 6"/></symbol>
+    <symbol id="queue-list" viewBox="0 0 24 24"><path d="M3 5h18M3 11h11M3 17h8m5-4 5 4-5 4Z"/></symbol>
+    <symbol id="recent" viewBox="0 0 24 24"><path d="M3 4v5h5M3 9a9 9 0 1 1 1 8m8-10v5l3 2"/></symbol>
+    <symbol id="up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="remove" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="add" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6"/></symbol>
   </svg>
   <main>
     <header>
       <h1>Яндекс Музыка</h1>
       <span class="connection" id="connection"><i aria-hidden="true"></i><span id="connection-text">Загрузка…</span></span>
     </header>
+    <button id="use-remote" type="button" hidden>Подключить открытый пульт</button>
+    <select id="destination" aria-label="Где управлять музыкой" hidden>
+      <option value="local">Этот браузер</option>
+      <option value="remote">Пульт ПК</option>
+    </select>
+    <select id="source" aria-label="Проигрыватель на ПК" hidden></select>
     <section class="track" aria-label="Текущий трек">
       <div class="artwork" id="artwork">
         <svg aria-hidden="true"><use href="#note"/></svg>
@@ -35,6 +48,7 @@
       <input id="seek" type="range" min="0" max="1" value="0" step="1" aria-label="Позиция трека" disabled>
       <div class="time" aria-hidden="true"><span id="elapsed">—</span><span id="duration">—</span></div>
     </div>
+    <div class="player-actions">
     <div class="transport" role="group" aria-label="Управление воспроизведением">
       <button id="previous-button" type="button" aria-label="Предыдущий трек" title="Предыдущий трек" disabled><svg aria-hidden="true"><use href="#previous"/></svg></button>
       <button id="play-button" class="play" type="button" aria-label="Воспроизвести" title="Воспроизвести" disabled><svg aria-hidden="true"><use id="play-icon" href="#play"/></svg></button>
@@ -45,18 +59,41 @@
       <input id="volume" type="range" min="0" max="100" value="0" step="1" aria-label="Громкость музыки" disabled>
       <output id="volume-value" for="volume" aria-hidden="true">—</output>
     </section>
+    </div>
+    <p id="feedback" role="status" hidden></p>
+    <div id="library-tabs" role="group" aria-label="Музыка на ПК" hidden>
+      <button type="button" id="show-queue" aria-pressed="true" aria-controls="queue">
+        <svg aria-hidden="true"><use href="#queue-list"/></svg><span>Очередь</span><b id="queue-count">0</b>
+      </button>
+      <button type="button" id="show-history" aria-pressed="false" aria-controls="queue">
+        <svg aria-hidden="true"><use href="#recent"/></svg><span>История</span>
+      </button>
+    </div>
     <details id="link-panel">
       <summary>Включить по ссылке</summary>
       <form id="link-form">
         <label for="track-url">Ссылка на трек</label>
         <div class="link-field">
-          <input id="track-url" name="track" type="url" autocomplete="off" spellcheck="false" maxlength="1024" required>
-          <button id="send-track" type="submit">Включить</button>
+          <input id="track-url" aria-label="Ссылка на трек" name="track" type="url" autocomplete="off" spellcheck="false" maxlength="1024" placeholder="Ссылка на трек" required>
+          <button id="send-track" type="submit"><svg aria-hidden="true"><use href="#play"/></svg><span>Включить</span></button>
+          <button id="queue-on-pc" type="button" hidden><svg aria-hidden="true"><use href="#add"/></svg><span>Передать трек на ПК</span></button>
         </div>
-        <button id="queue-on-pc" type="button" hidden>Передать трек на ПК</button>
+        <button id="current-track" type="button" hidden>Вставить ссылку текущей вкладки</button>
       </form>
     </details>
-    <details>
+    <section id="queue" aria-label="Очередь на ПК" hidden>
+      <div id="filters" hidden>
+        <input type="search" id="history-search" placeholder="Поиск по истории" aria-label="Поиск по истории" autocomplete="off">
+        <select id="history-filter" aria-label="Показать треки">
+          <option value="all">Все</option><option value="sent">Присланные</option><option value="played">Играли</option>
+        </select>
+      </div>
+      <p id="queue-error" role="alert" hidden></p>
+      <ol id="tracks"></ol>
+      <p id="tracks-empty" role="status" hidden></p>
+      <p id="library-hint" hidden></p>
+    </section>
+    <details id="lan-panel">
       <summary>Пульт в локальной сети</summary>
       <form id="remote-form">
         <label for="remote-url">Ссылка пульта SideWidget</label>
@@ -67,7 +104,6 @@
         <p id="remote-error" role="alert" hidden></p>
       </form>
     </details>
-    <p id="feedback" role="status" hidden></p>
   </main>
 </body>
 </html>

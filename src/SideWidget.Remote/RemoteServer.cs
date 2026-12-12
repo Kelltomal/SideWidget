@@ -13,20 +13,41 @@ namespace SideWidget.Remote;
 public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, RemoteConfiguration config, string webDirectory,
     Func<Task<object>> snapshot, Func<RemoteCommand, Task> command,
     Func<string?, CancellationToken, Task<RemotePlayback?>>? readPlayback = null,
-    Func<string, CancellationToken, Task<string?>>? readTitle = null) : IAsyncDisposable
+    Func<string, CancellationToken, Task<string?>>? readTitle = null,
+    RemotePlaybackSession? playbackSession = null) : IAsyncDisposable
 {
     volatile WebApplication? app;
     readonly SemaphoreSlim parallel = new(8, 8);
+    readonly object snapshotGate = new();
+    Task<object>? currentSnapshot;
+    long snapshotStarted;
+
+    Task<object> HostSnapshot()
+    {
+        lock (snapshotGate)
+        {
+            if (currentSnapshot is not null && (!currentSnapshot.IsCompleted ||
+                currentSnapshot.IsCompletedSuccessfully && Environment.TickCount64 - snapshotStarted < 500))
+                return currentSnapshot;
+            snapshotStarted = Environment.TickCount64;
+            return currentSnapshot = snapshot();
+        }
+    }
+
+    async Task DispatchToHost(RemoteCommand request)
+    {
+        try { await command(request); }
+        finally { lock (snapshotGate) currentSnapshot = null; }
+    }
+
+    static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
     readonly object rateGate = new();
     readonly Dictionary<string, (DateTimeOffset Start, int Count)> rates = new();
-    readonly object commandGate = new();
-    readonly Dictionary<string, DateTimeOffset> requests = new();
-    readonly RemoteTrackQueue queue = new();
-    readonly SemaphoreSlim titleRequests = new(2, 2);
+    readonly RemotePlaybackSession session = playbackSession ?? new(readCurrent: readPlayback);
     CancellationTokenSource? queueStop;
     Task? queueMonitor;
     public bool Running => app is not null;
-    bool CanQueue(string device) => Running &&
+    bool CanQueue(string device) =>
         (config.Room is null ? access.CanOpenHomeTrack(device) : access.Permissions(device)?.Tracks == true);
 
     public async Task StartAsync(CancellationToken cancellation = default)
@@ -51,7 +72,7 @@ public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, Rem
             await host.StartAsync(cancellation);
             queueStop = new();
             app = host;
-            if (readPlayback is not null) queueMonitor = WatchQueue(queueStop.Token);
+            if (readPlayback is not null) queueMonitor = session.WatchQueue(CanQueue, DispatchToHost, readPlayback, null, queueStop.Token);
         }
         catch { await host.DisposeAsync(); throw; }
     }
@@ -65,14 +86,19 @@ public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, Rem
         response.Headers["X-Frame-Options"] = "DENY";
         response.Headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()";
         response.Headers.ContentSecurityPolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
-        var host = config.Room?.DnsName ?? adapter.Address.ToString();
-        if (!string.Equals(request.Host.Host, host, StringComparison.OrdinalIgnoreCase) || request.Host.Port != config.Port ||
+        var host = request.Host.Host;
+        var knownHost = host == adapter.Address.ToString() ||
+            string.Equals(host, config.Room?.DnsName, StringComparison.OrdinalIgnoreCase);
+        if (!knownHost || request.Host.Port != config.Port ||
             context.Connection.RemoteIpAddress is not { } ip || !RemoteNetwork.SameSubnet(ip, adapter))
         { response.StatusCode = 403; return; }
-        if (!TakeRate(ip.ToString()) || !await parallel.WaitAsync(0)) { response.StatusCode = 429; return; }
+        // Reloading the UI (HTML, scripts, fonts and icons) must not use the budget for player commands.
+        var path = request.Path.Value ?? "/";
+        var api = path.StartsWith("/api/", StringComparison.Ordinal) || path == "/remote/config";
+        if (!TakeRate((api ? "api:" : "web:") + ip) || !await parallel.WaitAsync(250))
+        { response.StatusCode = 429; return; }
         try
         {
-            var path = request.Path.Value ?? "/";
             if (request.Method == "GET" && path == "/remote/config")
             {
                 await response.WriteAsJsonAsync(new { room = config.Room?.Name }, context.RequestAborted); return;
@@ -80,15 +106,16 @@ public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, Rem
             if (path.StartsWith("/api/", StringComparison.Ordinal))
             {
                 var origin = request.Headers.Origin.ToString();
-                if ((request.Method != "GET" || origin.Length > 0) && origin != config.Origin(adapter.Address))
+                if ((request.Method != "GET" || origin.Length > 0) && !string.Equals(origin, $"http://{request.Host.Value}", StringComparison.OrdinalIgnoreCase))
                 { response.StatusCode = 403; return; }
                 if (request.Method == "POST" && !request.HasJsonContentType()) { response.StatusCode = 415; return; }
                 if (path == "/api/pair/start" && request.Method == "POST")
                 {
-                    var data = await Body(context, "invite", "name");
+                    var data = await Body(context, "invite", "name", "retryKey");
                     var invitation = data.TryGetProperty("invite", out var field) && field.ValueKind == JsonValueKind.String && field.GetString() == ""
                         ? "" : Text(data, "invite", 64);
-                    await response.WriteAsJsonAsync(access.BeginPair(invitation, Text(data, "name", 60), config.Room is not null), context.RequestAborted); return;
+                    var retryKey = data.TryGetProperty("retryKey", out _) ? Text(data, "retryKey", 64) : null;
+                    await response.WriteAsJsonAsync(access.BeginPair(invitation, Text(data, "name", 60), config.Room is not null, retryKey), context.RequestAborted); return;
                 }
                 if (path == "/api/pair/poll" && request.Method == "POST")
                 {
@@ -100,24 +127,33 @@ public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, Rem
                 if (device is null) { response.StatusCode = 401; return; }
                 if (path == "/api/state" && request.Method == "GET")
                 {
-                    var state = WithoutKnownArtwork(await snapshot(), request.Headers["X-SideWidget-Artwork"].ToString()) as JsonObject;
+                    var media = await HostSnapshot();
+                    if (access.Authorize(token, config.Room is not null) != device) { response.StatusCode = 401; return; }
+                    var state = WithoutKnownArtwork(media, request.Headers["X-SideWidget-Artwork"].ToString()) as JsonObject;
                     if (state is not null)
                     {
-                        if (config.Room is null) state["canOpenTrack"] = access.CanOpenHomeTrack(device);
-                        state["permissions"] = JsonSerializer.SerializeToNode(access.Permissions(device, config.Room is not null), new JsonSerializerOptions(JsonSerializerDefaults.Web));
-                        if (CanQueue(device)) state["queue"] = JsonSerializer.SerializeToNode(queue.State(CanQueue), new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                        var permissions = access.Permissions(device, config.Room is not null);
+                        if (config.Room is null) state["canOpenTrack"] = permissions?.Tracks == true;
+                        state["permissions"] = JsonSerializer.SerializeToNode(permissions, WebJson);
+                        if (permissions?.Tracks == true)
+                        {
+                            state["queue"] = JsonSerializer.SerializeToNode(session.State(CanQueue), WebJson);
+                            // Do not put history in the shared media cache or send 200 entries on every poll.
+                            var known = request.Headers["X-SideWidget-History"].ToString();
+                            if (permissions.Library && known.Length is > 0 and <= 32 && session.History(known) is { } history)
+                                state["history"] = JsonSerializer.SerializeToNode(history, WebJson);
+                        }
                     }
                     await response.WriteAsJsonAsync(state, context.RequestAborted); return;
                 }
                 if (path == "/api/command" && request.Method == "POST")
                 {
-                    var data = await Body(context, "requestId", "command", "id", "positionSeconds", "volume", "muted", "trackUrl", "queueId");
+                    var data = await Body(context, "requestId", "command", "id", "positionSeconds", "volume", "muted", "trackUrl", "queueId", "beforeId");
                     if (access.Authorize(token, config.Room is not null) != device) { response.StatusCode = 401; return; }
                     var parsed = ParseCommand(data);
                     var action = parsed.Command;
-                    var needsTrackAccess = action is "track" or "queue.add" or "queue.play";
                     bool MayControl() => Running && access.Authorize(token, config.Room is not null) == device &&
-                        (needsTrackAccess ? CanQueue(device) : access.Permissions(device, config.Room is not null)?.Allows(action) == true);
+                        access.Permissions(device, config.Room is not null)?.Allows(action) == true;
                     if (!MayControl())
                     {
                         response.StatusCode = 403;
@@ -125,7 +161,8 @@ public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, Rem
                         return;
                     }
                     parsed = parsed with { StillAuthorized = MayControl };
-                    lock (commandGate)
+                    var requests = session.Requests;
+                    lock (requests)
                     {
                         foreach (var expiredKey in requests.Where(p => p.Value < DateTimeOffset.UtcNow.AddMinutes(-5)).Select(p => p.Key).ToArray()) requests.Remove(expiredKey);
                         var key = device + ":" + parsed.RequestId;
@@ -133,36 +170,11 @@ public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, Rem
                         if (requests.Count >= 2048) { response.StatusCode = 429; return; }
                         requests.Add(key, DateTimeOffset.UtcNow);
                     }
-                    if (parsed.TrackUrl is { } albumUrl && YandexTrack.AlbumId(albumUrl) is { } albumId)
-                    {
-                        var active = readPlayback is null ? null :
-                            await readPlayback(config.Room?.SourceId ?? parsed.Id, context.RequestAborted);
-                        if (active is not { Playing: true })
-                            throw new RemoteFault("Включите трек из этого альбома или вставьте ссылку на трек.");
-                        parsed = parsed with
-                        {
-                            Id = config.Room?.SourceId ?? active.Id,
-                            TrackUrl = await YandexTrack.ResolveAlbum(albumUrl, albumId, active, context.RequestAborted)
-                        };
-                        if (!MayControl()) throw new RemoteFault("Доступ к очереди отозван.");
-                    }
-                    if (action == "queue.add")
-                    {
-                        if (!MayControl()) throw new RemoteFault("Доступ к очереди отозван.");
-                        var id = queue.Add(parsed.TrackUrl!, device, config.Room?.SourceId ?? parsed.Id, CanQueue);
-                        if (readTitle is not null && queueStop is { } stop) _ = LookupTitle(id, parsed.TrackUrl!, stop.Token);
-                    }
-                    else if (action == "queue.play")
-                    {
-                        if (!MayControl()) throw new RemoteFault("Доступ к очереди отозван.");
-                        var playback = queue.Play(parsed.QueueId!, config.Room?.SourceId ?? parsed.Id, CanQueue);
-                        await RunQueued(playback with { StillAuthorized = () => MayControl() && playback.StillAuthorized!.Invoke() });
-                    }
-                    else
-                    {
-                        if (action is "previous" or "next" or "seek" or "track") queue.ResetPlayback();
-                        await command(parsed);
-                    }
+                    if (action is "volume" or "mute") await DispatchToHost(parsed);
+                    else if (queueStop is { } stop)
+                        await session.Submit(parsed, device, config.Room?.SourceId ?? parsed.Id, CanQueue,
+                            DispatchToHost, readTitle, stop.Token);
+                    else throw new RemoteFault("Пульт выключен.");
                     await response.WriteAsJsonAsync(new { accepted = true }, context.RequestAborted); return;
                 }
                 response.StatusCode = 404; return;
@@ -182,6 +194,9 @@ public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, Rem
                 path.Length < 200 && !path.Contains("..") && path.Count(c => c == '/') == 2 &&
                 path.All(c => char.IsAsciiLetterOrDigit(c) || c is '/' or '-' or '_' or '.')) file = path.TrimStart('/');
             if (file is null || !File.Exists(Path.Combine(webDirectory, file))) { response.StatusCode = 404; return; }
+            // Vite includes the content hash in these filenames. Keep HTML, pairing and state uncached.
+            if (path.StartsWith("/remote-assets/", StringComparison.Ordinal) && Path.GetExtension(file) is ".js" or ".css")
+                response.Headers.CacheControl = "private, max-age=3600, immutable";
             response.ContentType = Path.GetExtension(file) switch
             {
                 ".html" => "text/html; charset=utf-8", ".js" => "text/javascript; charset=utf-8", ".css" => "text/css; charset=utf-8",
@@ -196,75 +211,6 @@ public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, Rem
         catch (OperationCanceledException) { if (!response.HasStarted) response.StatusCode = 408; }
         catch (Exception) { if (!response.HasStarted) { response.StatusCode = 503; await response.WriteAsJsonAsync(new { message = "ПК пока не может выполнить действие. Обновите состояние и повторите вручную." }); } }
         finally { parallel.Release(); }
-    }
-
-    async Task WatchQueue(CancellationToken token)
-    {
-        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(300));
-        try
-        {
-            while (await timer.WaitForNextTickAsync(token))
-            {
-                if (queue.WatchPlayer(CanQueue) is not { } watch) continue;
-                try
-                {
-                    var sample = await readPlayback!(watch.Player, token);
-                    if (!token.IsCancellationRequested && queue.Observe(sample, watch.Revision, CanQueue) is { } playback)
-                        await RunQueued(playback, async () =>
-                        {
-                            await Task.Delay(TimeSpan.FromSeconds(1), token);
-                            var current = await readPlayback!(watch.Player, token);
-                            return current is null || (!current.Playing && current.Position >= current.Duration);
-                        });
-                }
-                catch (Exception error) when (error is not OutOfMemoryException) { queue.ResetPlayback(); }
-            }
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-    }
-
-    async Task RunQueued(RemoteCommand playback, Func<Task<bool>>? retryWhenIdle = null)
-    {
-        string? failure = null;
-        try
-        {
-            try { await Dispatch(); }
-            catch (Exception error) when (retryWhenIdle is not null &&
-                error is not (OutOfMemoryException or OperationCanceledException) &&
-                playback.StillAuthorized?.Invoke() == true)
-            {
-                if (!await retryWhenIdle()) throw;
-                await Dispatch();
-            }
-        }
-        catch (RemoteFault error) { failure = error.Message; throw; }
-        catch (Exception error) when (error is not OutOfMemoryException)
-        {
-            failure = "ПК не подтвердил запуск трека из очереди.";
-            throw;
-        }
-        finally { queue.Finish(playback.QueueId!, failure); }
-
-        Task Dispatch()
-        {
-            if (playback.StillAuthorized?.Invoke() != true) throw new RemoteFault("Доступ к очереди отозван.");
-            return command(playback);
-        }
-    }
-
-    async Task LookupTitle(string id, string url, CancellationToken token)
-    {
-        try
-        {
-            await titleRequests.WaitAsync(token);
-            try
-            {
-                if (await readTitle!(url, token) is { Length: > 0 and <= 240 } title)
-                    queue.SetTitle(id, title);
-            }
-            finally { titleRequests.Release(); }
-        }
-        catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException) { }
     }
 
     static JsonNode? WithoutKnownArtwork(object snapshot, string knownHeader)
@@ -311,7 +257,7 @@ public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, Rem
         if (!Guid.TryParse(requestId, out _)) throw new RemoteFault("Некорректный ID команды.");
         var fields = action switch
         {
-            "play" or "pause" or "previous" or "next" => new[] { "requestId", "command", "id" },
+            "select" or "play" or "pause" or "previous" or "next" => new[] { "requestId", "command", "id" },
             "seek" => ["requestId", "command", "id", "positionSeconds"],
             "volume" when data.TryGetProperty("id", out _) => ["requestId", "command", "volume", "id"],
             "volume" => ["requestId", "command", "volume"],
@@ -322,13 +268,18 @@ public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, Rem
             "queue.add" when data.TryGetProperty("id", out _) => ["requestId", "command", "trackUrl", "id"],
             "queue.add" => ["requestId", "command", "trackUrl"],
             "queue.play" when data.TryGetProperty("id", out _) => ["requestId", "command", "queueId", "id"],
-            "queue.play" => ["requestId", "command", "queueId"],
+            "queue.move" when data.TryGetProperty("beforeId", out _) => ["requestId", "command", "queueId", "beforeId"],
+            "queue.play" or "queue.move" or "queue.remove" => ["requestId", "command", "queueId"],
             _ => throw new RemoteFault("Действие не разрешено.")
         };
         if (data.EnumerateObject().Count() != fields.Length || data.EnumerateObject().Any(p => !fields.Contains(p.Name))) throw new RemoteFault("Поля не соответствуют команде.");
         var id = fields.Contains("id") ? Text(data, "id", 256) : null;
-        var queueId = fields.Contains("queueId") ? Text(data, "queueId", 32) : null;
-        if (queueId is not null && !Guid.TryParseExact(queueId, "N", out _)) throw new RemoteFault("Некорректный трек очереди.");
+        string? TrackId(string name)
+        {
+            if (!fields.Contains(name)) return null;
+            var value = Text(data, name, 32);
+            return Guid.TryParseExact(value, "N", out _) ? value : throw new RemoteFault("Некорректный трек очереди.");
+        }
         double? Number(string name, double max)
         {
             if (!fields.Contains(name)) return null;
@@ -338,7 +289,7 @@ public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, Rem
         }
         return new(requestId, action, id, Number("positionSeconds", TimeSpan.MaxValue.TotalSeconds / 2), Number("volume", 1),
             fields.Contains("muted") ? data.GetProperty("muted").GetBoolean() : null,
-            action is "track" or "queue.add" ? YandexTrack.NormalizeLink(Text(data, "trackUrl", 1024)) : null) { QueueId = queueId };
+            action is "track" or "queue.add" ? YandexTrack.NormalizeLink(Text(data, "trackUrl", 1024)) : null) { QueueId = TrackId("queueId"), BeforeId = TrackId("beforeId") };
     }
 
     public async ValueTask DisposeAsync()
@@ -355,7 +306,7 @@ public sealed class RemoteServer(RemoteAccess access, RemoteAdapter adapter, Rem
             if (queueMonitor is { } monitor) await monitor;
             queueMonitor = null;
             stop?.Dispose();
-            queue.ResetPlayback();
+            if (readPlayback is not null) session.ResetPlayback();
         }
     }
 }

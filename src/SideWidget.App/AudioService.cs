@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using SideWidget.Core;
 using static SideWidget.App.CoreAudioInterop;
 
 namespace SideWidget.App;
@@ -23,6 +24,56 @@ public sealed partial class AudioService : IDisposable
     }
 
     public object Get() { lock (gate) { ObjectDisposedException.ThrowIf(disposed, this); return Snapshot(); } }
+
+    internal object SelectOutput(string id)
+    {
+        const int render = 0, console = 0, multimedia = 1;
+        const uint active = 1;
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            IMMDeviceEnumerator? enumerator = null;
+            IMMDevice? device = null;
+            IPolicyConfig? policy = null;
+            try
+            {
+                enumerator = CreateEnumerator();
+                if (string.IsNullOrWhiteSpace(id) || enumerator.GetDevice(id, out device) < 0 ||
+                    device.GetState(out var state) < 0 || state != active ||
+                    ((IMMEndpoint)device).GetDataFlow(out var flow) < 0 || flow != render)
+                    throw new CommandFault("audio_output", "Устройство вывода недоступно.");
+
+                var previousMedia = DefaultId(enumerator, render, multimedia);
+                var previousConsole = DefaultId(enumerator, render, console);
+                if (previousMedia == id && previousConsole == id) return Snapshot();
+                policy = CreatePolicyConfig();
+                if (previousMedia != id) Check(policy.SetDefaultEndpoint(id, multimedia));
+                try
+                {
+                    if (previousConsole != id) Check(policy.SetDefaultEndpoint(id, console));
+                }
+                catch (COMException)
+                {
+                    if (previousMedia is not null && previousMedia != id && DefaultId(enumerator, render, multimedia) == id)
+                        policy.SetDefaultEndpoint(previousMedia, multimedia);
+                    throw;
+                }
+                return Snapshot();
+            }
+            catch (Exception error) when (error is COMException or InvalidCastException)
+            {
+                throw new CommandFault("audio_output", "Не удалось переключить устройство вывода.");
+            }
+            finally { Release(policy); Release(device); Release(enumerator); }
+        }
+    }
+
+    private static string? DefaultId(IMMDeviceEnumerator enumerator, int flow, int role)
+    {
+        if (enumerator.GetDefaultAudioEndpoint(flow, role, out var device) < 0) return null;
+        try { return device.GetId(out var id) >= 0 ? id : null; }
+        finally { Release(device); }
+    }
 
     internal SourceVolume? RemoteSource(string source, string? outputId, double limit,
         double? volume = null, bool? muted = null, Func<bool>? allowed = null)
@@ -153,12 +204,7 @@ public sealed partial class AudioService : IDisposable
             enumerator = CreateEnumerator();
             for (var flow = 0; flow <= 1; flow++)
             {
-                string? defaultId = null;
-                if (enumerator.GetDefaultAudioEndpoint(flow, flow == 0 ? 1 : 2, out var defaultDevice) >= 0)
-                {
-                    try { Check(defaultDevice.GetId(out defaultId)); }
-                    finally { Release(defaultDevice); }
-                }
+                var defaultId = DefaultId(enumerator, flow, flow == 0 ? 1 : 2);
                 Check(enumerator.EnumAudioEndpoints(flow, 1, out var collection));
                 try
                 {

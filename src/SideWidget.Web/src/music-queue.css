@@ -1,0 +1,72 @@
+/* Keep the same player header while Windows changes media sessions. */
+.panel .music-queue-trigger {
+ position:relative;display:inline-flex;align-items:center;justify-self:start;gap:6px;max-inline-size:100%;
+ padding:3px 6px;min-height:30px;font-size:13px;font-weight:600;line-height:1.3;
+ background:transparent;border-color:transparent;color:var(--music-secondary);
+}
+.panel .music-queue-trigger:hover {background:var(--tool-hover);color:var(--text)}
+.music-idle:not(.home-player)>.music-queue-trigger {grid-column:1/-1}
+.music-queue-trigger span {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.music-queue-trigger b,.music-queue header b {
+ display:inline-grid;place-items:center;min-inline-size:20px;block-size:20px;padding-inline:5px;border-radius:10px;
+ background:var(--accent);color:var(--on-accent);font-size:12px;line-height:1;font-weight:600;font-variant-numeric:tabular-nums;
+}
+.music-queue-trigger[data-failed=true] b {background:var(--error-surface);color:var(--error-text);border:1px solid var(--error-line)}
+.music-queue-trigger b[data-empty=true] {background:var(--panel-field);color:var(--music-secondary)}
+@container(max-width:295px){.music-queue-trigger span {display:none}}
+.music-queue {
+ color:var(--text);background:var(--surface);border:1px solid var(--line);border-radius:var(--button-radius);
+ inline-size:min(460px,calc(100vw - 24px));max-inline-size:none;max-block-size:calc(100dvh - 32px);
+ margin:auto;padding:14px;overflow:auto;overscroll-behavior:contain;
+}
+.music-queue[open] {display:flex;flex-direction:column;gap:12px}
+.music-queue::backdrop {background:rgb(0 0 0 / 52%)}
+.music-queue :is(header,footer,[role=group],form>div,.queue-tools) {display:flex;align-items:center;gap:4px}
+.music-queue header {justify-content:space-between}
+.music-queue [role=group] button {background:transparent;border:0;color:var(--muted);gap:7px;min-height:34px;padding:6px 10px}
+.music-queue [role=group] button:hover {background:var(--tool-hover);color:var(--text)}
+.music-queue [role=group] button[aria-pressed=true] {color:var(--selected-text);background:var(--selected)}
+.music-queue :is(input,select) {inline-size:100%;min-inline-size:0;min-block-size:36px;font-size:14px}
+.music-queue input::placeholder {color:var(--muted);opacity:1}
+.music-queue form {display:grid;gap:8px}
+.music-queue .queue-link {position:relative}
+.music-queue .queue-link input {padding-inline-end:42px}
+.music-queue .queue-link .queue-paste {position:absolute;inset-inline-end:3px;color:var(--muted)}
+.music-queue .queue-link .queue-paste:hover {color:var(--text)}
+.music-queue .queue-submit {align-items:stretch;gap:8px;flex-wrap:wrap}
+.music-queue .queue-submit button {flex:1 1 124px;gap:5px;min-height:34px;padding:6px 7px;font-size:13px}
+.music-queue .notice {margin:0;overflow-wrap:anywhere}
+.queue-filters {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,38%);gap:8px}
+.queue-scroll {overflow:auto;overscroll-behavior:contain;min-block-size:min(86px,22dvh);max-block-size:56dvh}
+.queue-scroll :is(ul,ol,p) {margin:0;padding:0}
+.queue-scroll>p {padding-block:26px;text-align:center;color:var(--muted)}
+.queue-scroll li {display:flex;align-items:center;gap:8px;min-block-size:52px;padding-block:9px;border-block-start:1px solid var(--line)}
+.queue-scroll li[draggable=true] {cursor:grab;user-select:none}
+.queue-scroll li[draggable=true]:active {cursor:grabbing}
+.queue-scroll li[data-insert=before] {box-shadow:inset 0 2px var(--accent)}
+.queue-scroll li[data-insert=after] {box-shadow:inset 0 -2px var(--accent)}
+.queue-scroll li[data-failed=true] strong {color:var(--error-text)}
+.queue-scroll li>small {text-align:center;min-inline-size:18px;font-variant-numeric:tabular-nums}
+.queue-scroll small {color:var(--muted);font-size:12px}
+.queue-info {display:grid;gap:3px;flex:1;min-inline-size:0;line-height:1.35}
+.queue-info strong {font-weight:600;font-size:14px;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.queue-info span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:13px;color:var(--muted)}
+.music-queue .queue-tools {gap:2px;flex:none}
+.music-queue .icon-button {inline-size:32px;min-height:32px;padding:4px;flex:none}
+.music-queue .queue-play {background:var(--selected);color:var(--selected-text)}
+.music-queue .queue-play:enabled:hover {background:var(--accent);color:var(--on-accent)}
+.music-queue .queue-up svg {transform:rotate(180deg)}
+.music-queue footer {justify-content:flex-end}
+.music-queue footer .quiet {font-size:13px}
+@media(max-width:365px) {
+ .music-queue {padding:10px}
+ .music-queue .queue-submit button {flex-basis:100%}
+ .queue-scroll li {gap:5px}
+ .music-queue .icon-button {inline-size:28px;min-height:30px}
+ .music-queue header button {font-size:13px}
+}
+@media(max-width:304px) {
+ .queue-scroll ol li {flex-wrap:wrap}
+ .music-queue .queue-tools {inline-size:100%;justify-content:flex-end}
+ .music-queue [role=group] button {padding-inline:6px}
+}

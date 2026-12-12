@@ -15,25 +15,56 @@ sealed class YandexMusicBridge : IDisposable
     readonly CancellationTokenSource lifetime = new();
     readonly SemaphoreSlim gate = new(1, 1);
     readonly object pipeGate = new();
-    readonly BrowserChannel chromium = new(PipeName);
-    readonly BrowserChannel vivaldi = new(VivaldiPipeName);
-    readonly BrowserChannel edge = new(EdgePipeName);
-    readonly NextMusicBridge nextMusic = new();
+    readonly BrowserChannel chromium, vivaldi, edge;
+    readonly NextMusicBridge nextMusic;
+    readonly MusicHistory? history;
+    readonly LastMusicPlayer lastPlayer;
+    public Func<JsonElement, Task<object>>? Library { private get; set; }
+    // Chromium limits a native response to 1 MiB. Keep requests and player reports small.
+    const int LibraryFrame = 1000000;
+    static readonly JsonSerializerOptions LibraryJson = new(JsonSerializerDefaults.Web);
+
+    public YandexMusicBridge(string directory, MusicHistory? history = null, string pipeName = PipeName)
+    {
+        chromium = new(pipeName, MusicBrowser.Chrome);
+        vivaldi = new(pipeName + ".Vivaldi", MusicBrowser.Vivaldi);
+        edge = new(pipeName + ".Edge", MusicBrowser.Edge);
+        this.history = history;
+        nextMusic = new(history: history, playing: RememberNextMusic);
+        lastPlayer = new(directory);
+    }
     bool disposed;
 
-    sealed class BrowserChannel(string name)
+    sealed class BrowserChannel(string name, MusicBrowser browser)
     {
         public readonly string Name = name;
+        public readonly MusicBrowser Browser = browser;
         public NamedPipeServerStream? Listener, Connected;
         public TaskCompletionSource<JsonElement>? Pending;
-        public bool SupportsPlayingTab, SupportsBackgroundPlayback;
+        public bool SupportsPlayingTab, SupportsBackgroundPlayback, ReportsPlayback;
+        public long NextProbe;
+        public readonly SemaphoreSlim LibraryRequests = new(2, 2);
+        public readonly SemaphoreSlim Writes = new(1, 1);
         public BrowserTab? Tab;
     }
 
-    sealed record BrowserTab(string Title, string Artist, string TabTitle, long Seen);
+    sealed record BrowserTab(string Title, string Artist, string TabTitle, string? TrackUrl, long Seen, RemotePlayback? Sample);
+
+    public string? LastSource => lastPlayer.Source;
+    public void RememberNextMusic() => lastPlayer.Remember(LastMusicPlayer.Next);
+
+    public string[] ConnectedBrowsers()
+    {
+        lock (pipeGate)
+            return new[] { chromium, edge, vivaldi }.Where(channel => channel.SupportsBackgroundPlayback)
+                .Select(channel => channel.Browser.ToString()).ToArray();
+    }
+
+    public void ListenNextMusic() => nextMusic.Listen();
 
     public void Listen()
     {
+        ListenNextMusic();
         Listen(chromium);
         Listen(vivaldi);
         Listen(edge);
@@ -58,6 +89,47 @@ sealed class YandexMusicBridge : IDisposable
         _ => null
     };
 
+    public RemotePlayback? ReadPlayback(string? source)
+    {
+        source ??= lastPlayer.Source;
+        if (NextMusicBridge.IsSource(source)) return nextMusic.ReadPlayback();
+        lock (pipeGate)
+        {
+            if (disposed) return null;
+            var channel = Channel(source);
+            if (source is null)
+            {
+                var ready = new[] { chromium, edge, vivaldi }.Where(item => item.ReportsPlayback).ToArray();
+                if (ready.Length == 0) return nextMusic.ReadPlayback();
+                if (ready.Length == 1) channel = ready[0];
+            }
+            if (channel is not { Connected: { } pipe, ReportsPlayback: true }) return null;
+            var now = Environment.TickCount64;
+            if (now >= channel.NextProbe && channel.Pending is null)
+            {
+                channel.NextProbe = now + 550;
+                _ = Probe(channel, pipe, lifetime.Token);
+            }
+            return channel.Tab?.Sample is { } sample && now - sample.Timestamp < 2500 ? sample : null;
+        }
+    }
+
+    static async Task Probe(BrowserChannel channel, NamedPipeServerStream pipe, CancellationToken token)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(TimeSpan.FromSeconds(1));
+        try { await Send(channel, pipe, new { type = "read-player" }, limit.Token); }
+        catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException) { }
+    }
+
+    static async Task Send(BrowserChannel channel, NamedPipeServerStream pipe, object message, CancellationToken token,
+        int maxSize = 4096)
+    {
+        await channel.Writes.WaitAsync(token);
+        try { await Write(pipe, message, token, maxSize); }
+        finally { channel.Writes.Release(); }
+    }
+
     public string? TabTitle(string source, string track, string artist)
     {
         lock (pipeGate)
@@ -70,33 +142,58 @@ sealed class YandexMusicBridge : IDisposable
         }
     }
 
-    public async Task Play(string url, Func<bool> allowed, bool preferDesktop, bool playingOnly = false, string? source = null)
+    public async Task Play(string url, Func<bool> allowed, string? source, bool playingOnly)
     {
         if (!await gate.WaitAsync(0)) throw new RemoteFault("Предыдущий трек ещё запускается.");
+        if (string.IsNullOrEmpty(source)) source = lastPlayer.Source;
         var channel = Channel(source);
         try
         {
             var track = YandexTrack.Normalize(url);
-            if (NextMusicBridge.IsSource(source) || string.IsNullOrEmpty(source) && NextMusicBridge.Installed)
+            if (channel is null && !NextMusicBridge.IsSource(source))
+            {
+                lock (pipeGate)
+                {
+                    channel = Channel(lastPlayer.Source) is { Connected: not null } previous ? previous :
+                        new[] { chromium, edge, vivaldi }.FirstOrDefault(candidate => candidate.SupportsBackgroundPlayback);
+                }
+            }
+            if (NextMusicBridge.IsSource(source) || string.IsNullOrEmpty(source) && channel is null && NextMusicBridge.Installed)
             {
                 await nextMusic.Play(track, allowed);
+                lastPlayer.Remember(LastMusicPlayer.Next);
                 return;
             }
-            if (preferDesktop && !string.IsNullOrEmpty(source))
+            if (string.Equals(source, DesktopSource, StringComparison.OrdinalIgnoreCase) ||
+                source?.StartsWith(DesktopSource + ":", StringComparison.OrdinalIgnoreCase) == true)
                 throw new RemoteFault("Для фонового запуска ссылки выберите браузер с расширением SideWidget на ПК-хосте.");
             try { Listen(); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             { throw new RemoteFault("Канал подключения расширения недоступен. Перезапустите SideWidget."); }
+            // A native connection is visible before the extension finishes its handshake.
+            // Wait before writing. Retrying an already delivered command could start it twice.
+            var until = Environment.TickCount64 + 3000;
+            while (Environment.TickCount64 < until)
+            {
+                lock (pipeGate)
+                {
+                    if (disposed || channel?.SupportsBackgroundPlayback == true ||
+                        channel is null && new[] { chromium, edge, vivaldi }.Any(candidate => candidate.SupportsBackgroundPlayback)) break;
+                }
+                if (!allowed()) throw new RemoteFault("Доступ к пульту отозван или пульт выключен.");
+                await Task.Delay(150, lifetime.Token);
+            }
             NamedPipeServerStream pipe;
             var result = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
             lock (pipeGate)
             {
-                channel ??= new[] { chromium, edge, vivaldi }.FirstOrDefault(candidate => candidate.Connected is not null) ?? chromium;
+                channel ??= new[] { chromium, edge, vivaldi }.FirstOrDefault(candidate => candidate.SupportsBackgroundPlayback)
+                    ?? new[] { chromium, edge, vivaldi }.FirstOrDefault(candidate => candidate.Connected is not null) ?? chromium;
                 if (channel.Connected is null || disposed)
                 {
                     if (MediaAudioProcess.BrowserForSource(source) is not null)
-                        throw new RemoteFault("Подключите расширение SideWidget в выбранном браузере на ПК-хосте.");
-                    throw new RemoteFault("Подключите расширение SideWidget в браузере на ПК-хосте.");
+                        throw new RemoteFault("Подключите расширение SideWidget в выбранном браузере на ПК-хосте.", retryBeforeDispatch: true);
+                    throw new RemoteFault("Подключите расширение SideWidget в браузере на ПК-хосте.", retryBeforeDispatch: true);
                 }
                 if (!channel.SupportsBackgroundPlayback)
                     throw new RemoteFault("Для фонового запуска обновите расширение SideWidget на ПК-хосте до версии 1.2.9 или новее.");
@@ -106,12 +203,12 @@ sealed class YandexMusicBridge : IDisposable
                 channel.Pending = result;
             }
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-            deadline.CancelAfter(TimeSpan.FromSeconds(15));
+            deadline.CancelAfter(TimeSpan.FromSeconds(22));
             JsonElement answer;
             try
             {
                 if (!allowed()) throw new RemoteFault("Доступ к пульту отозван или пульт выключен.");
-                await Write(pipe, new { trackUrl = track, playingOnly, backgroundOnly = true }, deadline.Token);
+                await Send(channel, pipe, new { trackUrl = track, playingOnly, backgroundOnly = true }, deadline.Token);
                 answer = await result.Task.WaitAsync(deadline.Token);
             }
             catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException or JsonException)
@@ -125,6 +222,7 @@ sealed class YandexMusicBridge : IDisposable
                     ? field.GetString() : null;
                 throw new RemoteFault(message is { Length: > 0 and <= 300 } ? message : "Яндекс Музыка не подтвердила запуск.");
             }
+            lastPlayer.Remember("browser:" + channel.Browser);
         }
         finally { lock (pipeGate) if (channel is not null) channel.Pending = null; gate.Release(); }
     }
@@ -142,18 +240,37 @@ sealed class YandexMusicBridge : IDisposable
             while (!token.IsCancellationRequested)
             {
                 var response = await Read(pipe, token);
+                if (IsLibraryRequest(response))
+                {
+                    // A forced start can call back into this same extension. Keep reading player acknowledgements.
+                    _ = RespondToLibrary(channel, pipe, response, token);
+                    continue;
+                }
+                BrowserTab? active = null;
                 lock (pipeGate)
                 {
                     if (!ReferenceEquals(channel.Connected, pipe)) continue;
                     if (response.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.GetString() == "player-tab")
-                        channel.Tab = ReadTab(response);
+                    {
+                        channel.Tab = ReadTab(response, "browser:" + channel.Browser);
+                        if (channel.Tab is not null && response.TryGetProperty("playing", out var playing) &&
+                            playing.ValueKind == JsonValueKind.True) active = channel.Tab;
+                    }
                     else if (response.TryGetProperty("supportsPlayingTab", out var capability) && capability.ValueKind == JsonValueKind.True)
                     {
                         channel.SupportsPlayingTab = true;
+                        channel.ReportsPlayback = response.TryGetProperty("reportsPlayback", out var reports) &&
+                            reports.ValueKind == JsonValueKind.True;
                         channel.SupportsBackgroundPlayback = response.TryGetProperty("backgroundPlayback", out var background) &&
                             background.ValueKind == JsonValueKind.True;
                     }
                     else channel.Pending?.TrySetResult(response);
+                }
+                if (active is not null)
+                {
+                    var source = "browser:" + channel.Browser;
+                    lastPlayer.Remember(source);
+                    history?.Observe(source, active.Title, active.Artist, active.TrackUrl);
                 }
             }
         }
@@ -161,14 +278,48 @@ sealed class YandexMusicBridge : IDisposable
         finally { Reset(channel, pipe); }
     }
 
-    static BrowserTab? ReadTab(JsonElement response)
+    static bool IsLibraryRequest(JsonElement data) => data.TryGetProperty("type", out var type) &&
+        type.ValueKind == JsonValueKind.String && type.GetString() == "library-request";
+
+    async Task RespondToLibrary(BrowserChannel channel, NamedPipeServerStream pipe, JsonElement message, CancellationToken token)
+    {
+        if (!message.TryGetProperty("requestId", out var field) || field.ValueKind != JsonValueKind.String ||
+            field.GetString() is not { Length: 36 } requestId || !Guid.TryParseExact(requestId, "D", out _)) return;
+        const string type = "library-result";
+        var entered = channel.LibraryRequests.Wait(0);
+        try
+        {
+            object response;
+            try
+            {
+                if (!entered || Library is not { } execute) throw new RemoteFault("Очередь временно недоступна.");
+                var result = await execute(message);
+                response = new { type, requestId, ok = true, state = JsonSerializer.SerializeToElement(result, LibraryJson) };
+            }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                response = new { type, requestId, ok = false, message = error is RemoteFault ? error.Message : "SideWidget не подтвердил действие. Проверьте очередь." };
+            }
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(3));
+            await Send(channel, pipe, response, timeout.Token, LibraryFrame);
+        }
+        catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException or JsonException)
+        { Reset(channel, pipe); }
+        finally { if (entered) channel.LibraryRequests.Release(); }
+    }
+
+    static BrowserTab? ReadTab(JsonElement response, string source)
     {
         if (!response.TryGetProperty("tab", out var tab) || tab.ValueKind != JsonValueKind.Object) return null;
         string Field(string name) => tab.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String &&
             value.GetString() is { Length: <= 240 } text ? text.Trim() : "";
         var track = Field("title");
         var page = Field("tabTitle");
-        return track.Length == 0 || page.Length == 0 ? null : new(track, Field("artist"), page, Environment.TickCount64);
+        var artist = Field("artist");
+        return track.Length == 0 || page.Length == 0 ? null : new(track, artist, page,
+            Field("trackUrl") is { Length: > 0 } url ? url : null, Environment.TickCount64,
+            RemotePlayback.FromPlayer(source, track, artist, response));
     }
 
     void Reset(BrowserChannel channel, NamedPipeServerStream? expected)
@@ -181,6 +332,8 @@ sealed class YandexMusicBridge : IDisposable
             channel.Connected = null;
             channel.SupportsPlayingTab = false;
             channel.SupportsBackgroundPlayback = false;
+            channel.ReportsPlayback = false;
+            channel.NextProbe = 0;
             channel.Tab = null;
             channel.Pending?.TrySetCanceled();
             if (!disposed)
@@ -194,7 +347,7 @@ sealed class YandexMusicBridge : IDisposable
     // Refresh only manifests previously installed by the bundled registration script.
     internal static void RefreshRegistration(string directory, string? executable)
     {
-        const string origin = "chrome-extension://bjnhdfdpjlncmlahjkkhififlacfleic/";
+        const string origin = "chrome-extension://" + MusicExtensionHost.ExtensionId + "/";
         if (!string.Equals(Path.GetFileName(executable), "SideWidget.App.exe", StringComparison.OrdinalIgnoreCase) ||
             !Directory.Exists(directory)) return;
         foreach (var browser in new[] { "chrome", "edge", "vivaldi" })
@@ -237,12 +390,12 @@ sealed class YandexMusicBridge : IDisposable
         if (args.Length == 0 || !Uri.TryCreate(args[0], UriKind.Absolute, out var caller) ||
             caller.Scheme != "chrome-extension" || caller.Host.Length != 32 ||
             caller.Host.Any(c => c is < 'a' or > 'p')) return false;
-        try { Relay().GetAwaiter().GetResult(); }
+        try { Relay(caller.Host == MusicExtensionHost.ExtensionId).GetAwaiter().GetResult(); }
         catch (Exception error) when (error is IOException or OperationCanceledException or JsonException) { }
         return true;
     }
 
-    static async Task Relay()
+    static async Task Relay(bool library)
     {
         var name = MediaAudioProcess.NativeBrowser() switch
         {
@@ -255,25 +408,35 @@ sealed class YandexMusicBridge : IDisposable
         await pipe.ConnectAsync(timeout.Token);
         using var input = Console.OpenStandardInput();
         using var output = Console.OpenStandardOutput();
-        await Write(output, new { ready = true, reportsTabTitles = true }, CancellationToken.None);
-        await Task.WhenAny(Pump(pipe, output), Pump(input, pipe));
+        await Relay(pipe, input, output, library);
     }
 
-    static async Task Pump(Stream input, Stream output)
+    internal static async Task Relay(Stream pipe, Stream input, Stream output, bool library)
+    {
+        await Write(output, new { ready = true, reportsTabTitles = true, library }, CancellationToken.None);
+        await Task.WhenAny(Pump(pipe, output, library ? LibraryFrame : 4096, false), Pump(input, pipe, 4096, library));
+    }
+
+    static async Task Pump(Stream input, Stream output, int limit, bool allowLibrary)
     {
         try
         {
-            while (true) await Write(output, await Read(input, CancellationToken.None), CancellationToken.None);
+            while (true)
+            {
+                var data = await Read(input, CancellationToken.None, limit);
+                if (IsLibraryRequest(data) && !allowLibrary) continue;
+                await Write(output, data, CancellationToken.None, limit);
+            }
         }
         catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException or JsonException) { }
     }
 
-    static async Task<JsonElement> Read(Stream stream, CancellationToken token)
+    static async Task<JsonElement> Read(Stream stream, CancellationToken token, int limit = 4096)
     {
         var header = new byte[4];
         await stream.ReadExactlyAsync(header, token);
         var size = BinaryPrimitives.ReadInt32LittleEndian(header);
-        if (size is < 1 or > 4096) throw new IOException("Invalid native message length.");
+        if (size < 1 || size > limit) throw new IOException("Invalid native message length.");
         var payload = new byte[size];
         await stream.ReadExactlyAsync(payload, token);
         var result = JsonSerializer.Deserialize<JsonElement>(payload);
@@ -281,10 +444,10 @@ sealed class YandexMusicBridge : IDisposable
         return result;
     }
 
-    static async Task Write(Stream stream, object message, CancellationToken token)
+    static async Task Write(Stream stream, object message, CancellationToken token, int limit = 4096)
     {
         var payload = JsonSerializer.SerializeToUtf8Bytes(message);
-        if (payload.Length > 4096) throw new IOException("Invalid native message length.");
+        if (payload.Length > limit) throw new IOException("Invalid native message length.");
         var frame = new byte[4 + payload.Length];
         BinaryPrimitives.WriteInt32LittleEndian(frame, payload.Length);
         payload.CopyTo(frame, 4);

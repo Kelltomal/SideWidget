@@ -18,7 +18,7 @@ if ($Tag -and $Tag -cne "music-extension-v$version") {
 }
 
 $files = @('manifest.json', 'worker.mjs', 'playback.mjs', 'context-menu.mjs', 'Register-NativeHost.ps1',
-    'browser-player.mjs', 'lan-player.mjs', 'player-page.js', 'popup.html', 'popup.css', 'popup.mjs')
+    'browser-player.mjs', 'lan-player.mjs', 'player-page.js', 'popup.html', 'popup.css', 'popup.mjs', 'popup-library.mjs')
 $files = @($files | ForEach-Object { (Get-Item -LiteralPath (Join-Path $source $_)).FullName })
 $files += (Get-Item -LiteralPath (Join-Path $root 'src/SideWidget.Web/src/optical-buttons.mjs')).FullName
 $files += (Get-Item -LiteralPath (Join-Path $root 'src/SideWidget.Web/src/button-geometry.css')).FullName

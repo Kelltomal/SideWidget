@@ -4,9 +4,12 @@ using SideWidget.App;
 
 if(args.SequenceEqual(new[]{"--explorer-reveal-tests"})){await ExplorerRevealChecks.Run();return 0;}
 
-if (args.Any(argument => argument != "--public-online"))
+if(args.SequenceEqual(new[]{"--music-pipe-tests"})){await MusicPipeChecks.Run();return 0;}
+
+var mediaOnly = args.SequenceEqual(["--media-read-tests"]);
+if (!mediaOnly && args.Any(argument => argument != "--public-online"))
 {
-    Console.Error.WriteLine("Usage: SideWidget.Windows.Tests [--public-online]");
+    Console.Error.WriteLine("Usage: SideWidget.Windows.Tests [--public-online | --media-read-tests | --music-pipe-tests]");
     return 2;
 }
 if (!OperatingSystem.IsWindows())
@@ -16,6 +19,7 @@ if (!OperatingSystem.IsWindows())
 }
 
 var checks = new Checks();
+if (mediaOnly) { await CheckMedia(); return checks.Complete(); }
 await checks.Run("tray finds the newest complete local build and skips older or broken builds", () =>
 {
     var root=Directory.CreateTempSubdirectory("sidewidget-switch-");
@@ -168,11 +172,18 @@ await checks.Run("GSMTC wait ends even if Windows ignores cancellation", async (
     Require(await MediaService.AwaitWindows(_ => Task.FromResult(2), TimeSpan.FromSeconds(1)) == 2);
 });
 
-await checks.Run("GSMTC read and artwork bounds", async () =>
+await CheckMedia();
+Task CheckMedia() => checks.Run("GSMTC read and artwork bounds", async () =>
 {
     using var service = new MediaService();
-    var before = Json(await service.Get());
+    var before = Json(await service.Get(queueCount: 3, queueError: "fixture"));
+    Require(before.GetProperty("queueCount").GetInt32() == 3 && before.GetProperty("queueError").GetString() == "fixture");
     if (!before.GetProperty("available").GetBoolean()) { checks.Skip("GSMTC unavailable"); return; }
+    var syntheticSource = "SideWidget.Fixture:" + Guid.NewGuid().ToString("N");
+    service.QueueFallback = id => id == syntheticSource
+        ? new(id, id, "Test", "Author", true, 12, 72, 1, Environment.TickCount64) : null;
+    var sample = await service.ReadWaveformPlayback(syntheticSource, default, requireUnambiguous: true);
+    Require(sample is { Playing: true, Position: 12, Duration: 72 } && sample.Source == syntheticSource);
     var previous = before.GetProperty("sessions").EnumerateArray().ToArray();
     checks.Count("media sessions", previous.Length);
     if (previous.Length == 0) { checks.Skip("no active media source; playback not started by tests"); return; }

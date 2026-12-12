@@ -1,3 +1,4 @@
+using SideWidget.Remote;
 using Windows.Media.Control;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
@@ -5,12 +6,12 @@ using Windows.Storage.Streams;
 namespace SideWidget.App;
 
 internal sealed record WaveformPlayback(string Id, string Title, string Artist, string? Source, bool Playing,
-    double Position, double Duration, double Rate, long Timestamp)
+    double Position, double Duration, double Rate, long Timestamp, bool Stopped = false)
 {
     public string? Album { get; init; }
 }
 
-public sealed class MediaService : IDisposable
+public sealed class MediaService(string? rememberedSource = null) : IDisposable
 {
     private static readonly TimeSpan OperationLimit = TimeSpan.FromSeconds(2);
     private readonly SemaphoreSlim gate = new(1, 1);
@@ -19,7 +20,44 @@ public sealed class MediaService : IDisposable
     private readonly Dictionary<string, ArtworkCache> artwork = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string?> appNames = new(StringComparer.Ordinal);
     private GlobalSystemMediaTransportControlsSessionManager? manager;
+    private readonly PlaybackSelection selection = new(rememberedSource);
+    internal Action? NextMusicPlaying { get; set; }
+    internal MusicHistory? History { get; set; }
+    internal Func<string?>? LastMusicSource { get; set; }
+    internal Func<string?, RemotePlayback?>? QueueFallback { get; set; }
     private bool disposed;
+    private long lastSnapshot;
+
+    private PlaybackSelection.Player[] Players(IEnumerable<GlobalSystemMediaTransportControlsSession> current) =>
+        current.Select(session => new PlaybackSelection.Player(SessionId(session), session.SourceAppUserModelId,
+            IsPlaying(session.GetPlaybackInfo()))).ToArray();
+
+    internal async Task SelectPlayer(string id, Func<bool> allowed)
+    {
+        await gate.WaitAsync();
+        try
+        {
+            var players = Players(await ReadSessions());
+            if (!allowed()) throw new RemoteFault("Доступ к пульту отозван или пульт выключен.");
+            selection.Follow(players, id);
+        }
+        finally { gate.Release(); }
+    }
+
+    internal async Task<bool> QueueIsIdle(string? target, CancellationToken token)
+    {
+        await gate.WaitAsync(token);
+        try
+        {
+            if (disposed) return false;
+            var players = Players(await ReadSessions(token));
+            if (target is null && !players.Any(player => player.Playing))
+                target = selection.IdleSource(LastMusicSource?.Invoke());
+            return !players.Any(player => (target is null || PlaybackSelection.MatchesTarget(player, target)) &&
+                !Stopped(sessions[player.Id].GetPlaybackInfo()));
+        }
+        finally { gate.Release(); }
+    }
 
     internal async Task<WaveformPlayback?> ReadWaveformPlayback(string? preferredId, CancellationToken token, bool requireUnambiguous = false)
     {
@@ -29,64 +67,130 @@ public sealed class MediaService : IDisposable
             if (disposed) return null;
             var current = await ReadSessions(token);
             var playing = current.Where(session => IsPlaying(session.GetPlaybackInfo())).ToArray();
-            var preferred = preferredId is null ? null : sessions.GetValueOrDefault(preferredId);
-            if (requireUnambiguous && preferred is null && preferredId is not null)
+            if (requireUnambiguous)
             {
-                var separator = preferredId.LastIndexOf(':');
-                if (separator <= 0) return null;
-                var sourceId = preferredId[..separator];
-                var replacements = current.Where(session => string.Equals(session.SourceAppUserModelId, sourceId, StringComparison.OrdinalIgnoreCase)).ToArray();
-                if (replacements.Length != 1) return null;
-                preferred = replacements[0];
+                var players = Players(current);
+                var target = preferredId;
+                preferredId = selection.QueueTarget(players, target, LastMusicSource?.Invoke());
+                if (preferredId is null)
+                {
+                    if (target is null ? playing.Length > 0 : players.Any(player => PlaybackSelection.MatchesTarget(player, target)))
+                        return null; // Ambiguous media sessions must still require the owner's choice.
+                    return PlayerSample(target);
+                }
             }
-            if (requireUnambiguous && preferred is null && playing.Length > 1) return null;
+            else if (playing.Length == 1) selection.Follow(Players(playing));
+            var preferred = preferredId is null ? null : sessions.GetValueOrDefault(preferredId);
             var session = preferred ?? playing.FirstOrDefault() ?? current.FirstOrDefault();
             if (session is null) return null;
             var properties = await AwaitWindows(cancel => session.TryGetMediaPropertiesAsync().AsTask(cancel),
                 TimeSpan.FromMilliseconds(850), token);
             var playback = session.GetPlaybackInfo();
             var (position, duration, rate) = Position(session.GetTimelineProperties(), playback);
-            if (duration <= 0 && !requireUnambiguous) return null;
+            ObserveMusic(session, properties, IsPlaying(playback));
             var source = session.SourceAppUserModelId;
+            if (duration <= 0)
+            {
+                if (!requireUnambiguous) return null;
+                if (PlayerSample(source) is { } sample) return sample;
+                // The album resolver can still use the current title without a media clock.
+            }
             var sourceIsUnique = !string.IsNullOrWhiteSpace(source) &&
                 playing.Count(other => string.Equals(other.SourceAppUserModelId, source, StringComparison.OrdinalIgnoreCase)) <= 1;
             return new(SessionId(session), properties.Title, properties.Artist, sourceIsUnique ? source : null,
-                IsPlaying(playback), position, duration, rate, Environment.TickCount64) { Album = properties.AlbumTitle };
+                IsPlaying(playback), position, duration, rate, Environment.TickCount64, Stopped(playback)) { Album = properties.AlbumTitle };
         }
         catch (Exception e) when (e is System.Runtime.InteropServices.COMException or InvalidOperationException or UnauthorizedAccessException)
         { return null; }
         finally { gate.Release(); }
     }
 
-    public async Task<object> Get()
+    WaveformPlayback? PlayerSample(string? target)
+    {
+        if (QueueFallback?.Invoke(target) is not { } sample) return null;
+        return new(sample.Id, sample.Title, sample.Artist, sample.Source, sample.Playing, sample.Position,
+            sample.Duration, sample.Rate, sample.Timestamp, sample.Stopped) { Album = sample.Album };
+    }
+
+    // Home polling can stop on another tool or a hidden WebView. Keep observing
+    // music even with the spectrum disabled, without reading covers or changing selection.
+    internal async Task WatchHistory(CancellationToken token)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(4));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(token))
+            {
+                if (!await gate.WaitAsync(0, token)) continue;
+                try
+                {
+                    if (disposed) return;
+                    if (Environment.TickCount64 - lastSnapshot < 3500) continue;
+                    foreach (var session in await ReadSessions(token))
+                    {
+                        if (!IsPlaying(session.GetPlaybackInfo())) continue;
+                        var properties = await AwaitWindows(cancel => session.TryGetMediaPropertiesAsync().AsTask(cancel),
+                            TimeSpan.FromMilliseconds(850), token);
+                        if (!token.IsCancellationRequested) ObserveMusic(session, properties, IsPlaying(session.GetPlaybackInfo()));
+                    }
+                }
+                catch (Exception error) when (error is System.Runtime.InteropServices.COMException or InvalidOperationException
+                    or UnauthorizedAccessException or OperationCanceledException) { }
+                finally { gate.Release(); }
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
+
+    public async Task<object> Get(int? queueCount = null, string? queueError = null)
     {
         await gate.WaitAsync();
-        try { return await Snapshot(); }
+        try { return await Snapshot(queueCount, queueError); }
         finally { gate.Release(); }
     }
 
-    internal async Task<string?> ResolveRoomSource(Func<IEnumerable<string>, string?> resolve)
+    internal async Task<string?> ResolveRoomSource(MusicRoom room)
     {
         await gate.WaitAsync();
-        try { return resolve((await ReadSessions()).Select(SessionId)); }
+        try { return PlaybackSelection.MatchingPlayer(Players(await ReadSessions()), room.SourceId); }
         finally { gate.Release(); }
     }
 
-    internal async Task<(bool Found, string? Source)> TrackSource(string? id, bool forLaunch = false)
+    internal async Task<(bool Found, string? Source)> TrackSource(string? id)
     {
         await gate.WaitAsync();
         try
         {
             var current = await ReadSessions();
             if (id is not null)
-            {
-                if (sessions.TryGetValue(id, out var selected)) return (true, selected.SourceAppUserModelId);
-                if (forLaunch && recentTrackSources.TryGetValue(id, out var source)) return (true, source);
-                return (false, null);
-            }
+                return sessions.TryGetValue(id, out var selected) ? (true, selected.SourceAppUserModelId) : (false, null);
             var playing = current.Where(session => IsPlaying(session.GetPlaybackInfo())).Take(2).ToArray();
-            if (forLaunch && playing.Length == 0 && current.Length == 1) return (true, current[0].SourceAppUserModelId);
             return (true, playing.Length == 1 ? playing[0].SourceAppUserModelId : null);
+        }
+        finally { gate.Release(); }
+    }
+
+    internal async Task<(string? Source, bool Playing)> LaunchTarget(string? id)
+    {
+        await gate.WaitAsync();
+        try
+        {
+            var players = Players(await ReadSessions());
+            if (id is null)
+            {
+                id = selection.Follow(players);
+                if (id is null && players.Count(player => player.Playing) > 1)
+                    throw new RemoteFault("Выберите играющий источник.");
+                if (!players.Any(player => player.Playing) && selection.IdleSource(LastMusicSource?.Invoke()) is { } idle)
+                    return (idle, false);
+                if (id is null) return (selection.LastSource, false);
+            }
+            if (sessions.TryGetValue(id, out var session))
+                return (session.SourceAppUserModelId, IsPlaying(session.GetPlaybackInfo()));
+            if (recentTrackSources.TryGetValue(id, out var source)) return (source, false);
+            if (!players.Any(player => player.Playing) && selection.IdleSource(LastMusicSource?.Invoke()) is { } previous)
+                return (previous, false);
+            throw new RemoteFault("Проигрыватель изменился. Обновите состояние пульта и повторите.");
         }
         finally { gate.Release(); }
     }
@@ -131,13 +235,25 @@ public sealed class MediaService : IDisposable
         return TimeSpan.FromSeconds(Math.Clamp(requested, min, max)).Ticks;
     }
 
-    private async Task<object> Snapshot()
+    void ObserveMusic(GlobalSystemMediaTransportControlsSession session, GlobalSystemMediaTransportControlsSessionMediaProperties properties, bool playing)
+    {
+        if (!playing) return;
+        var source = session.SourceAppUserModelId;
+        if (MusicRoom.IsNextMusic(source)) NextMusicPlaying?.Invoke();
+        if (properties.PlaybackType != Windows.Media.MediaPlaybackType.Video &&
+            (properties.PlaybackType == Windows.Media.MediaPlaybackType.Music || !string.IsNullOrWhiteSpace(properties.Artist) ||
+             MusicRoom.IsNextMusic(source) || source == MediaAudioProcess.YandexDesktopSource))
+            History?.Observe(SessionId(session), properties.Title, properties.Artist);
+    }
+
+    private async Task<object> Snapshot(int? queueCount = null, string? queueError = null)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         try
         {
             var current = await ReadSessions();
             var result = new List<object>();
+            var players = new List<PlaybackSelection.Player>();
             foreach (var session in current)
             {
                 var id = SessionId(session);
@@ -153,6 +269,8 @@ public sealed class MediaService : IDisposable
                     var source = session.SourceAppUserModelId;
                     if (!appNames.TryGetValue(id, out var appName))
                         appNames[id] = appName = MediaAudioProcess.GetDisplayName(source);
+                    ObserveMusic(session, properties, playing);
+                    players.Add(new(id, source, playing));
                     result.Add(new { id, title = properties.Title, artist = properties.Artist, source, appName,
                         playing, positionSeconds = duration > 0 ? position : (double?)null,
                         durationSeconds = duration > 0 ? (double?)duration : null,
@@ -164,12 +282,13 @@ public sealed class MediaService : IDisposable
                 catch (OperationCanceledException) { }
                 catch (Exception e) when (e is System.Runtime.InteropServices.COMException or InvalidOperationException) { RemoveSession(id); }
             }
-            return new { available = true, sessions = result };
+            lastSnapshot = Environment.TickCount64;
+            return new { available = true, sessions = result, selectedId = selection.Follow(players.ToArray()), queueCount, queueError };
         }
         catch (Exception e) when (e is System.Runtime.InteropServices.COMException or UnauthorizedAccessException or OperationCanceledException)
         {
             sessions.Clear(); artwork.Clear(); appNames.Clear(); manager = null;
-            return new { available = false, sessions = Array.Empty<object>(), message = "Системные медиасессии недоступны: " + e.Message };
+            return new { available = false, sessions = Array.Empty<object>(), queueCount, queueError, message = "Системные медиасессии недоступны: " + e.Message };
         }
     }
 
@@ -202,6 +321,10 @@ public sealed class MediaService : IDisposable
         if (recentTrackSources.Count > 64) recentTrackSources.RemoveAt(0);
         return id;
     }
+
+    private static bool Stopped(GlobalSystemMediaTransportControlsSessionPlaybackInfo playback) =>
+        playback.PlaybackStatus is GlobalSystemMediaTransportControlsSessionPlaybackStatus.Stopped or
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed;
 
     private static bool IsPlaying(GlobalSystemMediaTransportControlsSessionPlaybackInfo playback) =>
         playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;

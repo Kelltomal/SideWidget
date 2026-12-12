@@ -37,7 +37,7 @@ export type MediaSession = {
   positionSeconds:number|null; durationSeconds:number|null; canPlay:boolean; canPause:boolean;
   canPrevious:boolean; canNext:boolean; canSeek:boolean; artwork?:string; artworkKey?:string; waveform?:TrackHistory;
 };
-export type MediaState = {available:boolean;sessions:MediaSession[];message?:string};
+export type MediaState = {queueCount?:number|null;queueError?:string|null;selectedId?:string|null;available:boolean;sessions:MediaSession[];message?:string};
 export type AudioState = {
   available:boolean;volume:number|null;muted:boolean|null;microphoneMuted?:boolean|null;
   devices:{id:string;name:string;flow:string;default:boolean}[];

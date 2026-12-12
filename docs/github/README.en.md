@@ -67,6 +67,7 @@ Pick a color from the screen, copy it as HEX, RGB, or HSL, and save it to your p
 - File search through a running Everything instance and quick access to pinned apps.
 - **Files and folders.** Organize desktop files, preview folder icons, choose a shared style or set one for each folder, and undo the last icon change.
 - Playback controls for compatible players, a volume mixer, and system metrics.
+- A shared music queue and listening history in SideWidget, the [web remote](../PHONE_REMOTE.md), and the [browser extension](../LAN_MUSIC.md).
 - Calendar, a local Markdown draft, and translation through external services.
 - Customizable size, keyboard shortcut, and display selection.
 

@@ -22,10 +22,10 @@ test('registers track actions for the page and link contexts without duplicates'
       onClicked: { addListener: listener => { click = listener; } },
     },
   };
-  registerTrackMenus(browser, (url, tabId) => requests.push([url, tabId]), (url, tabId) => forwarded.push([url, tabId]));
+  registerTrackMenus(browser, (url, tabId) => requests.push([url, tabId]), (url, tabId, command) => forwarded.push([url, tabId, command]));
   install();
   install();
-  const [page, link, remotePage, remoteLink] = [...entries.values()];
+  const [page, link, remotePage, remoteLink, queuePage, queueLink] = [...entries.values()];
   assert.deepEqual(page.contexts, ['page']);
   assert.deepEqual(link.contexts, ['link']);
   assert.ok(page.documentUrlPatterns.includes('https://music.yandex.ru/album/*/track/*'));
@@ -37,8 +37,12 @@ test('registers track actions for the page and link contexts without duplicates'
   click({ menuItemId: 'unrelated', pageUrl: track }, { id: 9 });
   click({ menuItemId: remotePage.id, pageUrl: track }, { id: 8 });
   click({ menuItemId: remoteLink.id, linkUrl: track }, { id: 9 });
+  click({ menuItemId: queuePage.id, pageUrl: track }, { id: 8 });
+  click({ menuItemId: queueLink.id, linkUrl: track+'?from=chat' }, { id: 9 });
+  click({ menuItemId: queueLink.id, linkUrl: 'https://other.test/track/1' }, { id: 9 });
+  assert.match(queueLink.title,/Добавить в очередь/);
   assert.deepEqual(requests, [[track, 8], [track, 9]]);
-  assert.deepEqual(forwarded, [[track, 8], [track, 9]]);
+  assert.deepEqual(forwarded, [[track, 8,'track'], [track, 9,'track'],[track,8,'queue.add'],[track,9,'queue.add']]);
 });
 
 test('LAN handoff sends only the canonical track to the saved host', async () => {
@@ -234,4 +238,305 @@ test('LAN track opens in background while the host is using the managed tab', as
   };
   await playTrack(browser, track, async (_id, action) => action === 'play', false, true);
   assert.deepEqual(calls, [{url: track, active: false, windowId: 3}]);
+});
+
+test('idle playback reopens a background tab in the previous music window', async () => {
+  const calls = [];
+  const browser = {
+    storage:{session:{get:async()=>({lastMusicTabId:4,lastMusicWindowId:9}),set:async()=>{}}},
+    windows:{getAll:async()=>[{id:1,focused:true},{id:9}]},
+    tabs:{query:async()=>[],create:async options=>{calls.push(options);return {id:5,windowId:9};}},
+  };
+  await playTrack(browser,track,async (_,action)=>action==='play',false,true);
+  assert.deepEqual(calls,[{url:track,active:false,windowId:9}]);
+});
+
+test('both local playback and readout follow the last playing tab during silence', async () => {
+  const tabs=[{id:1,url:track},{id:2,url:track}];
+  const browser={
+    storage:{session:{get:async()=>({playerTabId:1,lastMusicTabId:2}),set:async()=>{}}},
+    tabs:{query:async()=>tabs},
+    scripting:{executeScript:async()=>[{result:{ok:true,state:{title:'Track',playing:false}}}]},
+  };
+  assert.equal((await readPlayer(browser)).tabId,2);
+  await playTrack(browser,track,async (id,action)=>action==='play' && id===2);
+});
+
+test('LAN popup respects selected player, playback rights and room volume limit', async () => {
+  const {remotePlayer}=await import('./lan-player.mjs');
+  const snapshot={media:{selectedId:'second',sessions:[
+    {id:'first',playing:true},{id:'second',playing:true,canPause:true,durationSeconds:120}]},
+    audio:{volumeLimit:.6,sources:{second:{volume:.5,muted:true}}},
+    permissions:{volume:true,tracks:false,playback:false}};
+  const player=remotePlayer(snapshot);
+  assert.equal(player.token,'second');
+  assert.equal(player.capabilities.pause,false);
+  assert.equal(player.volume,.5);
+  assert.equal(player.limit,.6);
+  assert.equal(player.tracks,false);
+  snapshot.media.selectedId=null;
+  assert.equal(remotePlayer(snapshot).needsChoice,true);
+});
+
+test('LAN commands are scoped to the paired port and never replayed on failure', async () => {
+  const {requestRemote}=await import('./lan-player.mjs');
+  const address=new URL('http://192.168.1.1:47831/');
+  let attempts=0;
+  const browser={
+    permissions:{contains:async()=>true},
+    tabs:{query:async()=>[{id:1,url:'http://192.168.1.1:47830/'},{id:2,url:address.href}]},
+    scripting:{executeScript:async({target,args,world})=>{
+      attempts++;
+      assert.equal(target.tabId,2);assert.equal(world,'ISOLATED');
+      assert.equal(args[0],address.origin);
+      assert.match(args[1].requestId,/^[0-9a-f-]{36}$/);
+      return [{result:{ok:false,message:'timeout'}}];
+    }},
+  };
+  await assert.rejects(requestRemote(browser,address,{command:'next',id:'player'}),/timeout/);
+  assert.equal(attempts,1);
+});
+
+test('explicit PC launch uses the existing paired tab even without a media session', async () => {
+  const {playOnComputer}=await import('./lan-player.mjs');
+  const sent=[];
+  const origin='http://192.168.10.2:47831';
+  const browser={
+    storage:{local:{get:async()=>({lanOrigin:origin})}},permissions:{contains:async()=>true},
+    tabs:{query:async()=>[{id:1,url:origin+'/'}],create:async()=>assert.fail('duplicate tab')},
+    scripting:{executeScript:async({args:[,command]})=>{
+      if(command)sent.push(command);
+      return [{result:{ok:true,state:{media:{sessions:[]},audio:{},permissions:{tracks:true}}}}];
+    }},
+  };
+  assert.equal(await playOnComputer(browser,track),true);
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].trackUrl,track);
+  assert.equal(sent[0].id,undefined);
+});
+
+test('LAN caches only known artwork hashes and isolates them by host and port', async () => {
+  const {requestRemote}=await import('./lan-player.mjs');
+  const hash='A'.repeat(64),cover='data:image/png;base64,abc';
+  const address=new URL('http://192.168.10.3:47831/');
+  const known=[];
+  const browser={
+    permissions:{contains:async()=>true},
+    tabs:{query:async()=>[{id:1,url:address.href}]},
+    scripting:{executeScript:async({args:[,,header]})=>{
+      known.push(header);
+      const artwork=known.length===1 ? cover : undefined;
+      return [{result:{ok:true,state:{media:{sessions:[{artworkKey:hash,artwork},{artworkKey:'bogus',artwork:cover}]}}}}];
+    }},
+  };
+  await requestRemote(browser,address);
+  assert.equal((await requestRemote(browser,address)).media.sessions[0].artwork,cover);
+  address.port='47830';
+  assert.equal((await requestRemote(browser,address)).media.sessions[0].artwork,undefined);
+  assert.deepEqual(known,['',hash,'']);
+});
+
+test('one PC menu action restores a closed paired tab, or focuses it for pairing without sending', async t => {
+  t.mock.method(globalThis,'fetch',async()=>Response.json({room:null}));
+  const {playOnComputer}=await import('./lan-player.mjs');
+  for(const paired of [true,false]){
+    let opened,attempts=0,focused=false;
+    const origin='http://192.168.10.4:47831';
+    const browser={
+      storage:{local:{get:async()=>({lanOrigin:origin})}},permissions:{contains:async()=>true},
+      tabs:{
+        query:async()=>opened?[opened]:[],
+        create:async options=>{
+          assert.equal(opened,undefined);assert.equal(options.active,false);
+          assert.equal(new URLSearchParams(new URL(options.url).hash.slice(1)).get('track'),track);
+          opened={id:7,url:origin+'/',status:'loading'};
+          return opened;
+        },
+        get:async()=>{opened.status='complete';return opened;},
+        update:async(id,options)=>{assert.equal(id,7);focused=options.active;},
+      },
+      scripting:{executeScript:async({args:[,command]})=>{
+        if(command)attempts++;
+        return [{result:{ok:paired,state:{media:{sessions:[]},audio:{},permissions:{tracks:true}}}}];
+      }},
+    };
+    assert.equal(await playOnComputer(browser,track),paired);
+    assert.equal(attempts,paired?1:0);
+    assert.equal(focused,!paired);
+  }
+});
+
+test('discarded LAN tab wakes once without duplicating a tab or sending a command', async t => {
+  t.mock.method(globalThis,'fetch',async()=>Response.json({room:null}));
+  const {requestRemote}=await import('./lan-player.mjs');
+  const address=new URL('http://192.168.10.5:47831/');
+  let reloads=0;
+  const browser={
+    permissions:{contains:async()=>true},
+    tabs:{query:async()=>[{id:1,url:address.href,discarded:true}],reload:async()=>{reloads++;}},
+    scripting:{executeScript:async()=>assert.fail('unexpected command')},
+  };
+  await assert.rejects(requestRemote(browser,address,null,()=>true),/Подключаемся/);
+  await assert.rejects(requestRemote(browser,address,{command:'next'},()=>true),/закрыта/);
+  assert.equal(reloads,1);
+});
+
+test('offline PC does not create error tabs or receive a saved pairing key during the availability check',async t=>{
+  const {requestRemote}=await import('./lan-player.mjs');
+  const address=new URL('http://192.168.10.8:47831/');
+  const probes=[];
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    probes.push({url,options});
+    throw Error('offline');
+  });
+  const browser={
+    permissions:{contains:async()=>true},
+    tabs:{query:async()=>[],create:async()=>assert.fail('error tab')},
+    scripting:{executeScript:async()=>assert.fail('sent command while offline')},
+  };
+  await assert.rejects(requestRemote(browser,address,null,()=>true),/Нет связи/);
+  await assert.rejects(requestRemote(browser,address,{command:'next'},()=>true),/закрыта/);
+  assert.equal(probes.length,1);
+  assert.equal(probes[0].url,address.origin+'/remote/config');
+  assert.equal(probes[0].options.credentials,'omit');
+  assert.equal(probes[0].options.redirect,'error');
+  assert.equal(probes[0].options.headers,undefined);
+});
+
+test('stale tab audible after a natural end does not block the next track or mask detached audio', async()=>{
+  const key=Symbol.for('sidewidget.player.v1');
+  const original=globalThis.document, player=globalThis[key];
+  try{
+    const audio={paused:true,ended:true};
+    globalThis.document={querySelectorAll: selector=>selector==='button'?[]:[audio]};
+    globalThis[key]=async()=>false;
+    assert.equal(await controlYandexPage('pause',true,false,true),true);
+    globalThis[key]=async()=>true;
+    assert.equal(await controlYandexPage('pause',true,true,true),false);
+  }finally{
+    globalThis.document=original;
+    if(player)globalThis[key]=player;else delete globalThis[key];
+  }
+});
+
+test('recovering the managed tab restores only a temporary mute left by this extension',async()=>{
+  for(const [reason,extensionId,expected] of [['extension','sidewidget',true],['user',undefined,false],['extension','other',false]]){
+    const changes=[];
+    const browser={
+      runtime:{id:'sidewidget'},
+      tabs:{
+        query:async()=>[{id:3,active:false,url:track,mutedInfo:{muted:true,reason,extensionId}}],
+        update:async(id,change)=>changes.push([id,change])
+      },
+      storage:{session:{get:async()=>({playerTabId:3}),set:async()=>{}}}
+    };
+    await playTrack(browser,track,async (_,action)=>action==='play',false,true);
+    assert.deepEqual(changes,expected?[[3,{muted:false}]]:[]);
+  }
+});
+
+test('native read-player returns a fresh clock and a canonical link, with no tab navigation or stream URL',async()=>{
+  const original=globalThis.chrome;
+  let native,position=10,multiple=false;
+  const messages=[];
+  const event={addListener(){}};
+  const port={onMessage:{addListener(fn){native=fn;}},onDisconnect:event,postMessage(message){messages.push(message);}};
+  globalThis.chrome={
+    runtime:{onMessage:event,onStartup:event,onInstalled:event,connectNative:()=>port},
+    contextMenus:{onClicked:event},alarms:{onAlarm:event},action:{setBadgeText(){}},
+    tabs:{onUpdated:event,onRemoved:event,query:async()=>[{id:1,title:'Плеер'},...(multiple?[{id:2,title:'Другая вкладка'}]:[])]},
+    storage:{session:{get:async()=>({lastMusicTabId:1})}},
+    scripting:{executeScript:async()=>[{result:{ok:true,state:{
+      title:'Музыка',artist:'Автор',playing:true,position,duration:182,rate:1.5,trackUrl:track,cover:'https://example.test/secret'
+    }}}]}
+  };
+  try{
+    await import('./worker.mjs?read-clock');
+    native({ready:true,reportsTabTitles:true});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(messages[0].reportsPlayback,true);
+    assert.equal(messages[1].position,10);
+    position=11;
+    native({type:'read-player'});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(messages[2],{type:'player-tab',playing:true,position:11,duration:182,rate:1.5,tab:{title:'Музыка',artist:'Автор',tabTitle:'Плеер',trackUrl:track}});
+    multiple=true;
+    native({type:'read-player'});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(messages[3].duration,null,'two playing tabs cannot supply an unambiguous end-of-track timer');
+  }finally{if(original)globalThis.chrome=original;else delete globalThis.chrome;}
+});
+
+test('popup queries native queue without a LAN link and correlates state separately from commands',async()=>{
+  const original=globalThis.chrome;
+  const event={addListener(){}};
+  const sent=[];
+  let receive,fromPopup,disconnect;
+  const port={
+    onMessage:{addListener:fn=>{receive=fn;}},
+    onDisconnect:{addListener:fn=>{disconnect=fn;}},
+    postMessage:message=>sent.push(message)
+  };
+  const id='self';
+  const sender={id,url:'chrome-extension://self/popup.html'};
+  globalThis.chrome={
+    runtime:{id,getURL:file=>'chrome-extension://self/'+file,onMessage:{addListener:fn=>{fromPopup=fn;}},
+      onInstalled:event,onStartup:event,connectNative:()=>port},
+    contextMenus:{onClicked:event},alarms:{onAlarm:event},action:{setBadgeText(){}},
+    tabs:{onUpdated:event,onRemoved:event,query:async()=>[]},
+  };
+  const invoke=message=>new Promise(resolve=>assert.equal(fromPopup(message,sender,resolve),true));
+  try{
+    await import('./worker.mjs?popup-library');
+    receive({ready:true,library:true});
+    const read={type:'player-state',historyVersion:'*'};
+    assert.equal(fromPopup(read,{id,url:'https://music.yandex.ru/'},assert.fail),undefined);
+    assert.equal(fromPopup(read,{id:'different',url:sender.url},assert.fail),undefined);
+    const state=invoke(read);
+    const add=invoke({type:'library-command',body:{command:'queue.add',trackUrl:track+'?from=chat'}});
+    assert.equal(sent.length,3);
+    const [,poll,write]=sent;
+    assert.equal(poll.historyVersion,'*');
+    assert.equal(write.body.trackUrl,track);
+    assert.equal(write.body.requestId,write.requestId);
+    assert.notEqual(poll.requestId,write.requestId);
+    receive({type:'library-result',requestId:write.requestId,ok:true,state:{accepted:true}});
+    assert.deepEqual(await add,{ok:true});
+    receive({type:'library-result',requestId:poll.requestId,ok:true,state:{queue:{tracks:[]},history:{version:'one',entries:[]}}});
+    const current=(await state).state;
+    assert.equal(current.library,true);
+    assert.deepEqual(current.history.entries,[]);
+    assert.equal(current.available,false);
+    const invalid=await invoke({type:'library-command',body:{command:'history.clear'}});
+    assert.equal(invalid.ok,false);
+    const unknown=invoke({type:'library-command',body:{command:'track',trackUrl:track}});
+    disconnect();
+    const failure=await unknown;
+    assert.equal(failure.ok,false);
+    assert.match(failure.message,/перед повтором/);
+    assert.equal(sent.length,4,'a lost native result must never resubmit a command');
+    assert.equal((await invoke(read)).state.library,false);
+  } finally {globalThis.chrome=original;}
+});
+
+test('queue menu uses the paired LAN tab once and never resends a timed-out queue command',async()=>{
+  const {playOnComputer,remotePlayer}=await import('./lan-player.mjs');
+  const sent=[];
+  const origin='http://192.168.10.2:47831';
+  const browser={
+    storage:{local:{get:async()=>({lanOrigin:origin})}},permissions:{contains:async()=>true},
+    tabs:{query:async()=>[{id:1,url:origin+'/'}],create:async()=>assert.fail('duplicate tab')},
+    scripting:{executeScript:async({args:[,command]})=>{
+      if(command){sent.push(command);return [{result:{ok:false,message:'timeout'}}];}
+      return [{result:{ok:true,state:{media:{sessions:[]},audio:{},permissions:{tracks:true}}}}];
+    }}
+  };
+  await assert.rejects(playOnComputer(browser,track,'queue.add'),/timeout/);
+  assert.deepEqual(sent.map(s=>s.command),['queue.add']);
+  await assert.rejects(playOnComputer(browser,track,'queue.remove'),/недоступна/);
+  for(const permissions of [{tracks:true},{tracks:false,library:true}]){
+    const player=remotePlayer({permissions,media:{sessions:[]},audio:{},history:{version:'private',entries:[]}});
+    assert.equal(player.history,undefined);
+    assert.equal(player.library,false);
+  }
 });

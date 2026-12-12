@@ -1,4 +1,5 @@
 using SideWidget.Infrastructure;
+using SideWidget.Remote;
 
 namespace SideWidget.App;
 
@@ -21,14 +22,19 @@ sealed class DesktopState : IDisposable
     public TranslationSpeech TranslationSpeech {get;}
     public AudioSpectrumService Spectrum {get;}=new();
     public AudioService Audio {get;}=new();
-    public MediaService Media {get;}=new();
+    public MediaService Media {get;}
     public TrackWaveformRecorder Waveforms {get;}
     public PhoneRemoteService? PhoneRemote {get;set;}
     public string? PhoneRemoteError {get;set;}
     public bool PhoneRemoteInitialized {get;set;}
-    public YandexMusicBridge YandexMusic {get;}=new();
+    readonly CancellationTokenSource historyStop=new();
+    public MusicHistory MusicHistory {get;}
+    public YandexMusicBridge YandexMusic {get;}
     public DesktopState(string directory)
     {
+        MusicHistory=new(directory);
+        YandexMusic=new(directory, MusicHistory);
+        Media=new(YandexMusic.LastSource) { NextMusicPlaying=YandexMusic.RememberNextMusic, LastMusicSource=()=>YandexMusic.LastSource, QueueFallback=YandexMusic.ReadPlayback, History=MusicHistory };
         Personal=new(directory);Launcher=new(Personal);Timer=new(Personal.Store);
         Codex=new(Personal.Store);
         Calendar=new(Personal.Store);
@@ -45,6 +51,8 @@ sealed class DesktopState : IDisposable
         var visualizer=Personal.Settings.Visualizer??new();
         Spectrum.SetEnabled(visualizer.Enabled);
         Waveforms=new(Media,Spectrum,visualizer);
+        var token=historyStop.Token;
+        _=Task.Run(()=>Media.WatchHistory(token));
     }
-    public void Dispose(){Websites.Dispose();Codex.Dispose();PhoneRemote?.Dispose();YandexMusic.Dispose();Waveforms.Dispose();Spectrum.Dispose();Audio.Dispose();Media.Dispose();Online.Dispose();}
+    public void Dispose(){historyStop.Cancel();historyStop.Dispose();Websites.Dispose();Codex.Dispose();PhoneRemote?.Dispose();YandexMusic.Dispose();Waveforms.Dispose();Spectrum.Dispose();Audio.Dispose();Media.Dispose();Online.Dispose();}
 }

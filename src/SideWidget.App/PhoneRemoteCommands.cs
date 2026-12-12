@@ -34,9 +34,12 @@ sealed partial class Controller
                     var sessions = playing["sessions"]!.AsArray();
                     if (room is not null)
                     {
-                        var roomSource = room.ResolveSource(sessions.OfType<JsonObject>().Select(session => session["id"]!.GetValue<string>()));
+                        var roomSource = PlaybackSelection.MatchingPlayer(sessions.OfType<JsonObject>().Select(session =>
+                            new PlaybackSelection.Player(session["id"]!.GetValue<string>(), session["source"]!.GetValue<string>(),
+                                session["playing"]!.GetValue<bool>())), room.SourceId);
                         for (var index = sessions.Count - 1; index >= 0; index--)
                             if (sessions[index]?["id"]?.GetValue<string>() != roomSource) sessions.RemoveAt(index);
+                        playing["selectedId"] = roomSource;
                         playing["available"] = true;
                         playing["message"] = sessions.Count == 0 ? "Владелец должен выбрать активный проигрыватель на ПК." : null;
                     }
@@ -62,53 +65,58 @@ sealed partial class Controller
                     });
                     return new { media = playing, audio = new { sources = levels, volumeLimit = room?.VolumeLimit } };
                 }),
-                async (request, room) => { await onUi(async () =>
+                async (request, room) =>
                 {
-                    void CheckAccess() { if (request.StillAuthorized?.Invoke() != true) throw new RemoteFault("Доступ к пульту отозван или пульт выключен."); }
-                    CheckAccess();
-                    if (request.Command is "volume" or "mute")
+                    var launchTarget = room?.SourceId ?? request.PlaybackSource;
+                    var playingOnly = false;
+                    await onUi(async () =>
                     {
-                        var target = request.Id;
-                        if (room is not null)
+                        void CheckAccess() { if (request.StillAuthorized?.Invoke() != true) throw new RemoteFault("Доступ к пульту отозван или пульт выключен."); }
+                        CheckAccess();
+                        if (request.Command == "select")
                         {
-                            target = await media.ResolveRoomSource(room.ResolveSource);
-                            if (target is null || request.Id is not null && request.Id != target)
-                                throw new RemoteFault("Эта медиасессия не выбрана владельцем комнаты.");
+                            if (room is not null) throw new RemoteFault("Проигрыватель комнаты выбирает владелец.");
+                            await media.SelectPlayer(request.Id!, request.StillAuthorized!);
                         }
-                        var (found, source) = await media.TrackSource(target);
-                        if (!found || string.IsNullOrEmpty(source))
-                            throw new RemoteFault("Выберите играющий источник, чтобы изменить громкость.");
-                        var level = await Task.Run(() => audio.RemoteSource(source, room?.OutputId, room?.VolumeLimit ?? 1,
-                            request.Volume, request.Muted, request.StillAuthorized));
-                        if (level is null) throw new RemoteFault("Громкость источника недоступна.");
-                    }
-                    else if (request.Command == "track")
-                    {
-                        var browserSource = room?.SourceId;
-                        var preferDesktop = room?.SourceId.StartsWith(YandexMusicBridge.DesktopSource + ":", StringComparison.OrdinalIgnoreCase) == true;
-                        if (room is null)
+                        else if (request.Command is "volume" or "mute")
                         {
-                            var (found, source) = request.PlaybackSource is { } queuedSource
-                                ? (true, queuedSource) : await media.TrackSource(request.Id, forLaunch: true);
-                            if (!found) throw new RemoteFault("Проигрыватель изменился. Обновите состояние пульта и повторите.");
-                            browserSource = source;
-                            preferDesktop = string.IsNullOrEmpty(source) || string.Equals(source, YandexMusicBridge.DesktopSource, StringComparison.OrdinalIgnoreCase);
+                            var target = request.Id;
+                            if (room is not null)
+                            {
+                                target = await media.ResolveRoomSource(room);
+                                if (target is null || request.Id is not null && request.Id != target)
+                                    throw new RemoteFault("Эта медиасессия не выбрана владельцем комнаты.");
+                            }
+                            var (found, source) = await media.TrackSource(target);
+                            if (!found || string.IsNullOrEmpty(source))
+                                throw new RemoteFault("Выберите играющий источник, чтобы изменить громкость.");
+                            var level = await Task.Run(() => audio.RemoteSource(source, room?.OutputId, room?.VolumeLimit ?? 1,
+                                request.Volume, request.Muted, request.StillAuthorized));
+                            if (level is null) throw new RemoteFault("Громкость источника недоступна.");
                         }
-                        await desktopState.YandexMusic.Play(request.TrackUrl!, request.StillAuthorized!,
-                            preferDesktop, playingOnly: room is null && !preferDesktop && request.Id is not null && request.QueueId is null,
-                            source: browserSource);
-                    }
-                    else if (room is not null && await media.ResolveRoomSource(room.ResolveSource) != request.Id)
-                        throw new RemoteFault("Эта медиасессия не выбрана владельцем комнаты.");
-                    else await media.Command(request.Id!, request.Command, request.PositionSeconds, request.StillAuthorized);
-                    return new { };
-                }); }, LanMusicDiscovery.Advertise, LanMusicDiscovery.Find, async (id, token) =>
+                        else if (request.Command == "track")
+                        {
+                            if (launchTarget is null) (launchTarget, playingOnly) = await media.LaunchTarget(request.Id);
+                        }
+                        else if (room is not null && await media.ResolveRoomSource(room) != request.Id)
+                            throw new RemoteFault("Эта медиасессия не выбрана владельцем комнаты.");
+                        else await media.Command(request.Id!, request.Command, request.PositionSeconds, request.StillAuthorized);
+                        return new { };
+                    });
+                    // The UI dispatch has a 15s deadline. A cold player can legitimately take 30s.
+                    // Await playback outside the dispatcher so an accepted launch cannot outlive its owner.
+                    if (request.Command == "track")
+                        await desktopState.YandexMusic.Play(request.TrackUrl!, request.StillAuthorized!, launchTarget,
+                            playingOnly: playingOnly && request.QueueId is null);
+                }, LanMusicDiscovery.Advertise, LanMusicDiscovery.Find, async (id, token) =>
                 {
                     if (await media.ReadWaveformPlayback(id, token, requireUnambiguous: true) is not { } track) return null;
                     var source = track.Source ?? track.Id[..track.Id.LastIndexOf(':')];
                     return new(track.Id, source, track.Title, track.Artist, track.Playing, track.Position,
-                        track.Duration, track.Rate, track.Timestamp) { Album = track.Album };
-                });
+                        track.Duration, track.Rate, track.Timestamp, track.Stopped) { Album = track.Album };
+                }, desktopState.MusicHistory, media.QueueIsIdle, YandexTrack.ReadTitle)
+                { ConnectedBrowsers = desktopState.YandexMusic.ConnectedBrowsers };
+            desktopState.YandexMusic.Library = phoneRemote.ExtensionLibrary;
         }
         catch (Exception error) when (error is IOException or JsonException or RemoteFault or UnauthorizedAccessException)
         { phoneRemoteError = "Настройки пульта недоступны. Данные сохранены; проверьте папку phone-remote. Тип: " + error.GetType().Name; }
@@ -120,6 +128,12 @@ sealed partial class Controller
     {
         var remote = phoneRemote ?? throw new CommandFault("remote", phoneRemoteError ?? "Пульт ещё не готов.");
         var p = command.Params;
+        RemotePermissions Permissions()
+        {
+            var tracks = p.GetProperty("tracks").GetBoolean();
+            return new(p.GetProperty("playback").GetBoolean(), p.GetProperty("volume").GetBoolean(), tracks,
+                tracks && p.TryGetProperty("library", out var library) && library.GetBoolean());
+        }
         try
         {
             switch (command.ActionId)
@@ -136,17 +150,15 @@ sealed partial class Controller
                     return await remote.Configure(p.GetProperty("enabled").GetBoolean(), Protocol.Text(p, "adapterId", 256), p.GetProperty("port").GetInt32(), p.GetProperty("startup").GetBoolean());
                 case "remote.setup":
                     return await remote.Setup(Protocol.Text(p, "adapterId", 256), p.GetProperty("port").GetInt32(), p.GetProperty("startup").GetBoolean());
-                case "remote.invite": return await remote.Invite();
+                case "remote.invite": return await remote.Invite(p.TryGetProperty("reuse", out var reuse) && reuse.GetBoolean());
                 case "remote.decide":
-                    var permissions = p.TryGetProperty("playback", out var playback) ?
-                        new RemotePermissions(playback.GetBoolean(), p.GetProperty("volume").GetBoolean(), p.GetProperty("tracks").GetBoolean()) : null;
-                    remote.Decide(Protocol.Text(p, "id", 32), p.GetProperty("approved").GetBoolean(), permissions);
-                    return await remote.Info();
+                    var permissions = p.TryGetProperty("playback", out _) ? Permissions() : null;
+                    return await remote.Decide(Protocol.Text(p, "id", 32), p.GetProperty("approved").GetBoolean(), permissions);
                 case "remote.revoke": remote.Revoke(Protocol.Text(p, "id", 32)); return await remote.Info();
                 case "remote.tracks": remote.SetHomeTracks(Protocol.Text(p, "id", 32), p.GetProperty("allowed").GetBoolean()); return await remote.Info();
                 case "remote.permissions":
                     return await remote.SetPermissions(Protocol.Text(p, "id", 32),
-                        new RemotePermissions(p.GetProperty("playback").GetBoolean(), p.GetProperty("volume").GetBoolean(), p.GetProperty("tracks").GetBoolean()));
+                        Permissions());
                 default: throw new CommandFault("remote", "Неизвестная команда пульта.");
             }
         }

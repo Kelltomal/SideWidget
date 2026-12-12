@@ -102,6 +102,15 @@ public sealed partial class MainWindow
         try{if(e.DataView.Contains(StandardDataFormats.StorageItems)){var items=await e.DataView.GetStorageItemsAsync();foreach(var item in items.Take(10))if(item is StorageFile file)await AddSelectedApplication(file.Path);}}catch(Exception ex){SendEvent("notice",new{message=DesktopLanguage.Text(ex is CommandFault?ex.Message:"Не удалось закрепить файл")});}finally{dialogCount--;motion.Editing=webEditing||dialogCount>0;deferral.Complete();}
     }
     static void CopyText(string text){var package=new DataPackage();package.SetText(text);Clipboard.SetContent(package);Clipboard.Flush();}
+
+    async Task<string?> ReadClipboardText()
+    {
+        if(motion.State==PanelState.Collapsed)return null;
+        var content=Clipboard.GetContent();
+        if(!content.Contains(StandardDataFormats.Text))return null;
+        var text=await content.GetTextAsync();
+        return text.Length<=10000&&!string.IsNullOrWhiteSpace(text)?text:null;
+    }
     static byte[] ImageBytes(string data){var comma=data.IndexOf(',');if(comma<0||!(data.StartsWith("data:image/png;base64,")||data.StartsWith("data:image/jpeg;base64,")))throw new CommandFault("image","Ожидалось изображение PNG или JPEG");try{return Convert.FromBase64String(data[(comma+1)..]);}catch(FormatException){throw new CommandFault("image","Повреждённое изображение");}}
     static async Task CopyImage(string data)
     {

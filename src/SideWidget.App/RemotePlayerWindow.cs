@@ -49,10 +49,14 @@ public sealed partial class MainWindow
             core.NewWindowRequested += (_, e) => e.Handled = true;
             core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
             core.DownloadStarting += (_, e) => e.Cancel = true;
-            core.NavigationCompleted += (_, e) =>
+            var retryDelay = 1;
+            core.NavigationCompleted += async (_, e) =>
             {
-                if (!closed && !e.IsSuccess && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
-                    window.Content = new TextBlock { Text = DesktopLanguage.Text("Не удалось открыть пульт. Проверьте адрес и подключение к локальной сети."), Margin = new Thickness(24), TextWrapping = TextWrapping.Wrap };
+                if (closed || e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
+                if (e.IsSuccess) { retryDelay = 1; return; }
+                await Task.Delay(TimeSpan.FromSeconds(retryDelay));
+                retryDelay = Math.Min(10, retryDelay * 2);
+                if (!closed) core.Navigate(address.AbsoluteUri);
             };
             core.Navigate(address.AbsoluteUri);
             return new { };

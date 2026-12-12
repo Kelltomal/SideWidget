@@ -22,7 +22,7 @@ public static partial class YandexTrack
 
     public static string Normalize(string value) => Normalize(value, allowAlbum: false);
 
-    internal static string NormalizeLink(string value) => Normalize(value, allowAlbum: true);
+    public static string NormalizeLink(string value) => Normalize(value, allowAlbum: true);
 
     static string Normalize(string value, bool allowAlbum)
     {

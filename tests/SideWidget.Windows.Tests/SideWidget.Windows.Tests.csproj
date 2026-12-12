@@ -12,16 +12,21 @@
     <Compile Include="../../src/SideWidget.App/ExplorerReveal.cs" Link="Services/ExplorerReveal.cs" />
     <Compile Include="../../src/SideWidget.App/StartupService.cs" Link="Services/StartupService.cs" />
     <Compile Include="../../src/SideWidget.App/BuildSwitch.cs" Link="Services/BuildSwitch.cs" />
+    <ProjectReference Include="../../src/SideWidget.Remote/SideWidget.Remote.csproj" />
     <ProjectReference Include="../../src/SideWidget.Infrastructure/SideWidget.Infrastructure.csproj" />
     <Compile Include="../../src/SideWidget.App/LauncherService.cs" Link="Services/LauncherService.cs" />
     <Compile Include="../../src/SideWidget.App/AudioSpectrumService.cs" Link="Services/AudioSpectrumService.cs" />
+    <Compile Include="../../src/SideWidget.App/MediaAudioProcess.cs" Link="Services/MediaAudioProcess.cs" />
+    <Compile Include="../../src/SideWidget.App/ProcessAudioLoopback.cs" Link="Services/ProcessAudioLoopback.cs" />
     <Compile Include="../../src/SideWidget.App/AudioService.LevelNotifications.cs" Link="Services/AudioService.LevelNotifications.cs" />
     <Compile Include="../../src/SideWidget.App/AudioService.cs" Link="Services/AudioService.cs" />
     <Compile Include="../../src/SideWidget.App/CoreAudioInterop.cs" Link="Services/CoreAudioInterop.cs" />
     <Compile Include="../../src/SideWidget.App/EverythingService.cs" Link="Services/EverythingService.cs" />
     <Compile Include="../../src/SideWidget.App/InternetService.cs" Link="Services/InternetService.cs" />
-    <Compile Include="../../src/SideWidget.App/MediaAudioProcess.cs" Link="Services/MediaAudioProcess.cs" />
-    <Compile Include="../../src/SideWidget.App/ProcessAudioLoopback.cs" Link="Services/ProcessAudioLoopback.cs" />
+    <Compile Include="../../src/SideWidget.App/YandexMusicBridge.cs" Link="Services/YandexMusicBridge.cs" />
+    <Compile Include="../../src/SideWidget.App/MusicExtensionHost.cs" Link="Services/MusicExtensionHost.cs" />
+    <Compile Include="../../src/SideWidget.App/NextMusicBridge.cs" Link="Services/NextMusicBridge.cs" />
+    <Compile Include="../../src/SideWidget.App/NextMusicSetup.cs" Link="Services/NextMusicSetup.cs" />
     <Compile Include="../../src/SideWidget.App/MediaService.cs" Link="Services/MediaService.cs" />
     <Compile Include="../../src/SideWidget.App/SystemMetrics.cs" Link="Services/SystemMetrics.cs" />
     <!-- Compile the picker, but never invoke it or install hooks from this harness. -->

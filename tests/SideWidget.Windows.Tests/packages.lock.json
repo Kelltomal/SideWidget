@@ -68,9 +68,12 @@
         "dependencies": {
           "Microsoft.Data.Sqlite": "[10.0.14, )",
           "SQLitePCLRaw.bundle_e_sqlite3": "[3.0.5, )",
-          "SideWidget.Core": "[0.2.0, )",
+          "SideWidget.Core": "[0.4.24, )",
           "System.Security.Cryptography.ProtectedData": "[10.0.14, )"
         }
+      },
+      "sidewidget.remote": {
+        "type": "Project"
       }
     },
     "net10.0-windows10.0.19041/win-x64": {

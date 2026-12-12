@@ -105,6 +105,7 @@ public sealed partial class MainWindow : Window
         subclass=WindowProcedure;Native.SetWindowSubclass(hwnd,subclass,1,0);
         InitializeGlass();
         controller.Confirm=Confirm;controller.AddApp=AddApplication;controller.ChangeAppIcon=ChangeApplicationIcon;controller.PickWindow=PickApplicationWindow;controller.PickColor=PickScreenColor;controller.ConfigureTranslation=ConfigureTranslation;controller.AllowTranslationMicrophone=AllowTranslationMicrophone;controller.TranslateWebsite=TranslateWebsite;controller.CancelWebsiteTranslation=CancelWebsiteTranslation;controller.SaveQr=SaveQr;controller.PrintQr=PrintQr;controller.CopyText=CopyText;controller.CopyImage=CopyImage;controller.SettingsChanged=desktop.ValidateSettings;
+        controller.ReadClipboardText=ReadClipboardText;
         controller.PickFolder=PickDesktopFolder;
         controller.ShowFullscreenClock=()=>desktop.ShowFullscreenClock(Monitor().Monitor,currentLightTheme==true);
         root.AllowDrop=true;root.DragOver+=AppDragOver;root.Drop+=AppDrop;

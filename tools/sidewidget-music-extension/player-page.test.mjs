@@ -65,6 +65,7 @@ test('reads track details and controls a detached player without exposing its st
   assert.equal(state.cover, 'https://cover.example/art.jpg');
   assert.equal(state.position, 42);
   assert.equal(state.duration, 240);
+  assert.equal(state.rate, 1);
   assert.equal(state.volume, 0.6);
   assert.equal(state.capabilities.next, true);
   assert.equal(await request('track-playing'), true);
@@ -130,4 +131,17 @@ test('disables seeking until track duration is known and ignores short browser a
   assert.equal(ready.capabilities.seek, true);
   await request('seek', 73, ready.token);
   assert.equal(position, 73);
+});
+
+test('history gets a single matching player-bar track, never the address bar, stream or another track', async()=>{
+  const links=[];
+  const {request}=playerFixture(selector=>selector.includes('PlayerBar')&&selector.includes('a[href')?links:[]);
+  assert.equal((await request('state')).trackUrl,undefined);
+  links.push({href:'https://example.test/track/1',textContent:'Трек'},
+    {href:'/track/8',textContent:'Предыдущий'});
+  assert.equal((await request('state')).trackUrl,undefined);
+  links.push({href:'/album/2/track/42/?utm=ignored#copy',textContent:' Трек '});
+  assert.equal((await request('state')).trackUrl,'https://music.yandex.ru/album/2/track/42');
+  links.push({href:'/track/123',textContent:'Трек'});
+  assert.equal((await request('state')).trackUrl,undefined);
 });

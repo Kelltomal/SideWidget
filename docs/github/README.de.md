@@ -71,6 +71,7 @@ Wähle eine Bildschirmfarbe, kopiere HEX, RGB oder HSL und speichere die Farbe i
 - Dateisuche über eine laufende Everything-Instanz und Schnellzugriff auf angeheftete Apps.
 - **Dateien und Ordner.** Dateien auf dem Desktop organisieren, Ordnersymbole in der Vorschau ansehen, einen einheitlichen Stil oder für jeden Ordner einen eigenen wählen und die letzte Symboländerung rückgängig machen.
 - Wiedergabesteuerung für kompatible Player, Lautstärkemixer und Systemkennzahlen.
+- Gemeinsame Warteschlange und gemeinsamer Hörverlauf in SideWidget, [im Browser per Link](../PHONE_REMOTE.md) und in der [Erweiterung](../LAN_MUSIC.md).
 - Kalender, lokaler Markdown-Entwurf und Übersetzung über externe Dienste.
 - Einstellbare Größe und Tastenkombination sowie Auswahl der Bildschirme, auf denen das Panel erscheint.
 

@@ -132,7 +132,7 @@ export function App(){
    apps={state.apps} openTool={openFromSearch}/>;
   case 'pinnedTools':return pinnedTools.length>0&&<div role="group" aria-label={t("Закреплённые инструменты")} className="tool-grid pinned-tools">{pinnedTools.map(toolButton)}</div>;
   case 'apps':return <FavoriteApps {...localProps} openApps={()=>go('apps')} openCodex={()=>go('codex')} active={expanded&&page==='home'}/>;
-  case 'music':return <Music expanded={expanded} openAudio={()=>go('audio')}/>;
+  case 'music':return <Music home expanded={expanded} openAudio={()=>go('audio')}/>;
   case 'calendar':return <div className="day-overview"><Calendar compact open={()=>go('calendar')}/><Weather compact open={()=>go('weather')}/></div>;
   case 'tools':{
    const remaining=visibleTools.filter(tool=>state.settings.disabled.includes('pinnedTools')||!pinnedTools.includes(tool));

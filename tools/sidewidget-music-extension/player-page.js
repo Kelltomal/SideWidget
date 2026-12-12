@@ -75,6 +75,24 @@
     return playerButton('play', '[class*="TrackModalControls_controlsContainer__"] button');
   }
 
+  // The page can be showing a different album or track. Trust only a matching
+  // link inside the player, never the address bar or the underlying audio URL.
+  function playingTrackUrl(title) {
+    if (!title) return;
+    const matches = new Set();
+    for (const link of document.querySelectorAll('[class*="PlayerBar"] a[href*="/track/"]')) {
+      const label = (link.textContent || link.title || '').trim();
+      if (label.toLowerCase() !== title.trim().toLowerCase()) continue;
+      try {
+        const url = new URL(link.href, location.href);
+        if (url.origin === 'https://music.yandex.ru' && !url.username && !url.password &&
+            /^\/(?:album\/\d{1,20}\/)?track\/\d{1,20}\/?$/.test(url.pathname))
+          matches.add(url.origin + url.pathname.replace(/\/$/, ''));
+      } catch {}
+    }
+    if (matches.size === 1) return [...matches][0];
+  }
+
   function snapshot() {
     const media = currentMedia();
     const meta = session?.metadata;
@@ -91,11 +109,13 @@
     const state = {
       token: page + ':' + revision,
       title: meta?.title?.slice(0, 240) || '',
+      trackUrl: playingTrackUrl(meta?.title),
       artist: meta?.artist?.slice(0, 240) || '',
       cover: coverUrl(meta?.artwork),
       playing: Boolean(media && !media.paused && !media.ended || session?.playbackState === 'playing'),
       position: duration !== null && Number.isFinite(media.currentTime) ? media.currentTime : null,
       duration,
+      rate: media?.playbackRate ?? 1,
       volume: media?.volume ?? null,
       muted: media?.muted ?? false,
       capabilities: {

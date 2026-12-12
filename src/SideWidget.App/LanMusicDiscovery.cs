@@ -42,7 +42,7 @@ sealed class LanMusicDiscovery : IAsyncDisposable
         if (adapters.Length == 0) return Array.Empty<object>();
         const string query = "System.Devices.AepService.ProtocolId:={4526e8c1-8aac-4153-9b16-55e86ada0e54} AND " +
             "System.Devices.Dnssd.Domain:=\"local\" AND System.Devices.Dnssd.ServiceName:=\"" + Service + "\"";
-        var found = new Dictionary<Guid, object>();
+        var found = new Dictionary<Guid, (string Room, IPAddress Address, ushort Port, string? Dns)>();
         var watcher = DeviceInformation.CreateWatcher(query, Properties, DeviceInformationKind.AssociationEndpointService);
         void Add(DeviceInformation item)
         {
@@ -59,9 +59,8 @@ sealed class LanMusicDiscovery : IAsyncDisposable
                     adapters.Any(adapter => !adapter.Address.Equals(ip) && RemoteNetwork.SameSubnet(ip, adapter)));
             if (address is null) return;
             var dns = txt.FirstOrDefault(value => value.StartsWith("dns=", StringComparison.Ordinal))?[4..];
-            var host = dns is not null && MusicRoom.IsDnsName(dns) ? dns : address.ToString();
             lock (found)
-                if (found.Count < 64) found[id] = new { id, room, url = $"http://{host}:{port}/" };
+                if (found.Count < 64) found[id] = (room, address, port, dns);
         }
         watcher.Added += (_, item) => Add(item);
         watcher.Updated += async (_, update) =>
@@ -72,7 +71,24 @@ sealed class LanMusicDiscovery : IAsyncDisposable
         watcher.Start();
         try { await Task.Delay(2500); }
         finally { if (watcher.Status is DeviceWatcherStatus.Started or DeviceWatcherStatus.EnumerationCompleted) watcher.Stop(); }
-        lock (found) return found.Values.ToArray();
+        KeyValuePair<Guid, (string Room, IPAddress Address, ushort Port, string? Dns)>[] rooms;
+        lock (found) rooms = found.ToArray();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        return await Task.WhenAll(rooms.Select(async entry =>
+        {
+            var (room, ip, port, dns) = entry.Value;
+            var host = ip.ToString();
+            if (dns is not null && MusicRoom.IsDnsName(dns))
+            {
+                try
+                {
+                    var addresses = await Dns.GetHostAddressesAsync(dns, timeout.Token);
+                    if (addresses.Length > 0 && addresses.All(ip.Equals)) host = dns;
+                }
+                catch (Exception ex) when (ex is System.Net.Sockets.SocketException or OperationCanceledException) { }
+            }
+            return new { id = entry.Key, room, url = $"http://{host}:{port}/" };
+        }));
     }
 
     async Task Change(bool remove)

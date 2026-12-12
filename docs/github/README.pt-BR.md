@@ -71,6 +71,7 @@ Capture uma cor da tela, copie em HEX, RGB ou HSL e salve na paleta.
 - Busca de arquivos com o Everything em execução e acesso rápido aos aplicativos fixados.
 - **Arquivos e pastas.** Organize os arquivos da área de trabalho, visualize os ícones das pastas antes de aplicar mudanças, use um estilo único ou defina um para cada pasta e desfaça a última alteração nos ícones.
 - Controles de reprodução para players compatíveis, mixer de volume e métricas do sistema.
+- Fila de reprodução e histórico compartilhados entre o SideWidget, o [controle pelo navegador](../PHONE_REMOTE.md) e a [extensão](../LAN_MUSIC.md).
 - Calendário, rascunho local em Markdown e tradução por serviços externos.
 - Ajuste do tamanho do painel e do atalho, além da escolha dos monitores em que ele aparece.
 

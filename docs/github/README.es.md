@@ -67,6 +67,7 @@ Toma un color de la pantalla, copia su valor en HEX, RGB o HSL y guárdalo en tu
 - Búsqueda de archivos a través de Everything cuando está en ejecución y acceso rápido a las aplicaciones ancladas.
 - **Archivos y carpetas.** Organiza los archivos del escritorio, previsualiza los iconos de las carpetas, elige un estilo común o uno por carpeta y deshaz el último cambio de iconos.
 - Controles de reproducción para reproductores compatibles, mezclador de volumen y métricas del sistema.
+- La misma cola de reproducción y el mismo historial en SideWidget, el [mando web](../PHONE_REMOTE.md) y la [extensión del navegador](../LAN_MUSIC.md).
 - Calendario, borrador local en Markdown y traducción mediante servicios externos.
 - Ajuste del tamaño y del atajo de teclado, y selección de las pantallas en las que aparece el panel.
 

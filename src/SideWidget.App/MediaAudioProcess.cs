@@ -1,3 +1,4 @@
+using SideWidget.Remote;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -6,8 +7,6 @@ using Microsoft.Win32.SafeHandles;
 using static SideWidget.App.CoreAudioInterop;
 
 namespace SideWidget.App;
-
-internal enum MusicBrowser { Chrome, Edge, Vivaldi }
 
 internal static class MediaAudioProcess
 {
@@ -137,15 +136,7 @@ internal static class MediaAudioProcess
         return result;
     }
 
-    internal static MusicBrowser? BrowserForSource(string? source)
-    {
-        var application = source?.Split('.', ':')[0];
-        if (string.Equals(application, "Chrome", StringComparison.OrdinalIgnoreCase)) return MusicBrowser.Chrome;
-        if (string.Equals(application, "Vivaldi", StringComparison.OrdinalIgnoreCase)) return MusicBrowser.Vivaldi;
-        if (string.Equals(application, "MSEdge", StringComparison.OrdinalIgnoreCase) ||
-            source?.StartsWith("Microsoft.MicrosoftEdge", StringComparison.OrdinalIgnoreCase) == true) return MusicBrowser.Edge;
-        return null;
-    }
+    internal static MusicBrowser? BrowserForSource(string? source) => MusicRoom.BrowserForSource(source);
 
     internal static MusicBrowser NativeBrowser()
     {

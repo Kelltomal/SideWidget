@@ -22,6 +22,7 @@ sealed partial class Controller
     public Preferences Settings {get=>state.Settings;set=>state.Settings=value;}
     public LauncherService Launcher {get;}
     public OnlineServices Online {get;}
+    public Func<Task<string?>> ReadClipboardText {get;set;}=()=>Task.FromResult<string?>(null);
     CancellationTokenSource? speechRequest;
     int sharing;
     public bool Ready {get;set;}
@@ -137,8 +138,14 @@ sealed partial class Controller
                 case "color.remember":state.RememberColor(Text("hex",7));return Snapshot();
                 case "units.favorite":state.FavoriteUnit(Text("from",32),Text("to",32));return Snapshot();
                 case "diary.draft":state.SaveDraft(Text("text",80000));return Snapshot();
+                case "clipboard.readText":return new{text=await ReadClipboardText()};
                 case "clipboard.text":CopyText(Text("text",100000));return new{copied=true};
                 case "links.open":var url=WebLink.Validate(Text("url",2048));Process.Start(new ProcessStartInfo(url.AbsoluteUri){UseShellExecute=true});return new{opened=true};
+                case "remote.nextMusic.connect":
+                    var addon = NextMusicSetup.Default.Connect();
+                    desktopState.YandexMusic.ListenNextMusic();
+                    return addon;
+                case "remote.extension.register":return MusicExtensionHost.Register(Text("browser",16));
                 case "remote.extension.download":return await DownloadMusicExtension();
                 case "clipboard.image":await CopyImage(Text("dataUrl",1500000));return new{copied=true};
                 case "qr.save":return await SaveQr(Text("format",4),Text("data",1500000));
@@ -190,14 +197,51 @@ sealed partial class Controller
                 case "apps.remove":Launcher.Remove(Text("id",64));return Snapshot();
                 case "apps.rename":Launcher.Rename(Text("id",64),Text("name",80));return Snapshot();
                 case "apps.reorder":Launcher.Reorder(p.GetProperty("ids").Deserialize<string[]>(Protocol.Json)??[]);return Snapshot();
-                case "media.get":return await media.Get();
+                case "media.get":
+                    var queueSummary = phoneRemote?.QueueSummary;
+                    return await media.Get(queueSummary?.Count, queueSummary?.Error);
+                case "music.queue.get": case "music.queue.add": case "music.queue.now": case "music.queue.play":
+                case "music.queue.remove": case "music.queue.move": case "music.history.clear":
+                    return await MusicQueueCommand(c);
+                case "media.volume":
+                    var mediaId=Text("id",256);
+                    double? sourceVolume=null;
+                    if(p.TryGetProperty("volume",out var sourceLevel))
+                    {
+                        if(sourceLevel.ValueKind!=JsonValueKind.Number||!sourceLevel.TryGetDouble(out var level)||!double.IsFinite(level)||level<0||level>1)
+                            throw new CommandFault("schema","Проверьте поле «volume»");
+                        sourceVolume=level;
+                    }
+                    var (_,appSource)=await media.TrackSource(mediaId);
+                    return new{level=appSource is null?null:await Task.Run(()=>audio.RemoteSource(appSource,null,1,sourceVolume))};
                 case "remote.get":case "remote.configure":case "remote.setup":case "remote.invite":case "remote.decide":case "remote.revoke":
                 case "remote.discovery":case "remote.open":case "remote.room":case "remote.tracks":case "remote.permissions":return await PhoneRemoteCommand(c);
-                case "media.command":return await media.Command(Text("id",256),Text("command",20),p.TryGetProperty("positionSeconds",out var pos)?pos.GetDouble():null);
+                case "media.select":
+                case "media.command":
+                {
+                    var playerId = Text("id",256);
+                    var playerAction = c.ActionId == "media.select" ? "select" : Text("command",20);
+                    async Task<object> Execute()
+                    {
+                        if (c.ActionId == "media.command")
+                            return await media.Command(playerId, playerAction, p.TryGetProperty("positionSeconds",out var pos) ? pos.GetDouble() : null);
+                        await media.SelectPlayer(playerId, () => true);
+                        return await media.Get();
+                    }
+                    try
+                    {
+                        return phoneRemote?.HomePlayback is { } playback
+                            ? await playback.RunPlayerCommand(playerAction, playerId, Execute)
+                            : await Execute();
+                    }
+                    catch (SideWidget.Remote.RemoteFault error) { throw new CommandFault("media", error.Message); }
+                }
                 case "visualizer.get":var frame=Spectrum.Latest;return new{frame.Available,frame.Message,frame.Bands,frame.Rms,frame.Sequence,settings=Settings.Visualizer??new VisualizerOptions()};
                 case "media.waveform":return desktopState.Waveforms.Read(Text("id",256))??new{levels=Array.Empty<float>()};
+                case "media.waveform.select":desktopState.Waveforms.Prefer(Text("id",256));return new{ok=true};
                 case "visualizer.settings":var visualizer=p.Deserialize<VisualizerOptions>(Protocol.Json)??throw new CommandFault("visualizer","Некорректные настройки визуализации");visualizer.Validate();state.SaveSettings(Settings with{Visualizer=visualizer});Spectrum.SetEnabled(visualizer.Enabled);desktopState.Waveforms.Configure(visualizer);VisualizerChanged();Emit("settings.changed",new{settings=Settings});return Snapshot();
                 case "audio.get":return await Task.Run(audio.Get);
+                case "audio.output.select":var outputId=Text("id",4096);return await Task.Run(()=>audio.SelectOutput(outputId));
                 case "audio.set":return await Task.Run(()=>audio.Set(p.TryGetProperty("volume",out var vol)?vol.GetDouble():null,p.TryGetProperty("muted",out var mute)?mute.GetBoolean():null,p.TryGetProperty("microphoneMuted",out var mic)?mic.GetBoolean():null,p.TryGetProperty("sessionId",out var session)?session.GetString():null));
                 case "system.get":return await Task.Run(metrics.Read);
                 case "internet.get":return await Task.Run(internet.Get);

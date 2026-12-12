@@ -1,58 +1,160 @@
 import {CodexShortcut} from './CodexShortcut';
 import {useAppReorder} from './useAppReorder';
 import {t} from './i18n';
-import {useCallback,useEffect,useId,useLayoutEffect,useRef,useState,type KeyboardEvent,type Ref} from 'react';
+import {useCallback,useEffect,useId,useLayoutEffect,useRef,useState,type CSSProperties,type KeyboardEvent,type ReactNode,type Ref} from 'react';
 import {createPortal} from 'react-dom';
 import {bridge} from './bridge';
-import type {AppShortcut,AudioState,MediaState,Snapshot,SystemState} from './types';
+import type {AppShortcut,AudioState,MediaSession,MediaState,Snapshot,SystemState} from './types';
 import type {LocalProps} from './LocalTools';
 import {bytes,CopyButton,Icon,invoke,nativeAvailable,Notice,Panel,speed,timeLabel,useAction} from './ui';
 import './music.css';
-import {MusicRemoteButton} from './PhoneRemoteSettings';
-import {SpectrumGraphic,useAudioSpectrum,VisualizerSettingsPanel} from './AudioVisualization';
+import {MusicQueue} from './MusicQueue';
+import {VisualizerSettingsPanel} from './AudioVisualization';
+import {SessionWaveform} from './TrackWaveform';
 import {ActionMenu,type MenuAction} from './ActionMenu';
 import {PowerScheduleForm} from './PowerSchedule';
+import {MusicRemoteButton} from './PhoneRemoteSettings';
 
-function usePoll<T>(command:string,expanded:boolean,period:number) {
+function usePoll<T>(command:string,expanded:boolean,period:number,id?:string) {
  const [value,setRawValue]=useState<T>();const [error,setError]=useState('');const revision=useRef(0);
  const setValue=useCallback((next:T|undefined|((current:T|undefined)=>T|undefined))=>{revision.current++;setRawValue(next);},[]);
  useEffect(()=>{if(!expanded)return;let active=true;let timer:ReturnType<typeof setTimeout>;
-  async function read(){const started=revision.current;try{const next=await invoke<T>(command);if(active&&revision.current===started){setRawValue(next);setError('');}}catch(e){if(active)setError((e as Error).message);}finally{if(active&&nativeAvailable)timer=setTimeout(read,period);}}
+  async function read(){const started=revision.current;try{const next=await (id===undefined?invoke<T>(command):invoke<T>(command,{id}));if(active&&revision.current===started){setRawValue(next);setError('');}}catch(e){if(active)setError((e as Error).message);}finally{if(active&&nativeAvailable)timer=setTimeout(read,period);}}
   if(nativeAvailable)void read();else setError(t("Доступно в приложении Windows."));
   return()=>{active=false;clearTimeout(timer);};
- },[command,expanded,period]);
+ },[command,expanded,period,id]);
  return {value,setValue,error,setError};
 }
 
-export function Music({expanded,openAudio}:{expanded:boolean;openAudio:()=>void}) {
- const {value,setValue,error}=usePoll<MediaState>('media.get',expanded,1000);
- const spectrum=useAudioSpectrum(expanded);
+export function Music({expanded,openAudio,home=false}:{expanded:boolean;openAudio:()=>void;home?:boolean}) {
+ const {value,setValue,error}=usePoll<MediaState>('media.get',true,expanded?1000:1800);
  const [selected,setSelected]=useState(()=>localStorage.getItem('sidewidget.media.selected')||'');const {run,busy,error:actionError}=useAction();
- const session=value?.sessions.find(s=>s.id===selected)||value?.sessions[0];
+ const [queueInfo,setQueueInfo]=useState<{count:number;error?:string|null}>({count:0});
+ useEffect(()=>{if(value?.queueCount!=null)setQueueInfo({count:value.queueCount,error:value.queueError});},[value]);
+ const queue=<MusicQueue {...queueInfo} onSummary={setQueueInfo}/>;
+ const sessions=value?.sessions??[];
+ const playing=sessions.filter(s=>s.playing);
+ const shared=value?.selectedId!==undefined;
+ const [preview,setPreview]=useState<string>();
+ useEffect(()=>setPreview(undefined),[value?.selectedId]);
+ const local=sessions.find(s=>s.id===(shared?preview:selected));
+ const pinned=playing.length&&local&&!local.playing?local:undefined;
+ const session=pinned||(shared?sessions.find(s=>s.id===value.selectedId):local||playing[0]||sessions[0]);
+ const sessionId=session?.id;
+ useEffect(()=>{if(sessionId&&expanded&&nativeAvailable)void invoke('media.waveform.select',{id:sessionId}).catch(()=>{});},[sessionId,expanded]);
+ function selectSource(id:string){
+  if(shared){
+   if(playing.length&&!playing.some(s=>s.id===id)){setPreview(id);return;}
+   setPreview(undefined);
+   setSelected('');localStorage.removeItem('sidewidget.media.selected');
+   void run(async()=>setValue(await invoke<MediaState>('media.select',{id})));
+   return;
+  }
+  setSelected(id);localStorage.setItem('sidewidget.media.selected',id);
+ }
+ const playback=home?{sessions,selectedId:sessionId,selectSource}:undefined;
+ const trackKey=session&&JSON.stringify([session.id,session.title,session.artist,session.durationSeconds]);
  async function command(command:string,positionSeconds?:number){if(!session)return;await run(async()=>setValue(await invoke<MediaState>('media.command',{id:session.id,command,positionSeconds})));}
  if(!session){
   const status=value?.available?t("Сейчас ничего не играет"):error||value?.message?t("Медиаплеер недоступен"):t("Подключаем проигрыватель");
+  const idle=<><Icon name="music" size={18}/>{sessions.length?<select className="music-idle-source" aria-label={t("Проигрыватель")} title={t("Выберите проигрыватель")} value="" disabled={busy} onChange={event=>selectSource(event.target.value)}>
+   <option value="" disabled>{t("Проигрыватель")}</option>
+   {sessions.map(item=><option key={item.id} value={item.id}>{mediaSourceLabel(item)}</option>)}
+  </select>:<span role="status" title={t(error||value?.message||"")||undefined}>{status}</span>}</>;
+  if(home)return <section aria-label={t("Музыка")} className="panel music-idle home-player">
+   {queue}
+   <Audio expanded={expanded} compact horizontal playback={playback} openAudio={openAudio} renderCompact={(_,actions,audioError)=><>
+    {actions}
+    <div className="home-player-idle">{idle}</div>
+    {actionError&&<Notice error>{actionError}</Notice>}
+    {audioError}
+   </>}/>
+  </section>;
   return <section aria-label={t("Музыка")} className="panel music-idle">
-   <Icon name="music" size={18}/><span role="status" title={t(error||value?.message||"")||undefined}>{status}</span>
-   <div className="volume-actions"><MusicRemoteButton/><button className="icon-button" aria-label={t("Все настройки звука")} onClick={openAudio}><Icon name="settings" size={18}/></button></div>
+   {queue}
+   {idle}
+   <div className="volume-actions">
+    <MusicRemoteButton/>
+    <button className="icon-button" aria-label={t("Все настройки звука")} onClick={openAudio}><Icon name="settings" size={18}/></button>
+   </div>
    {actionError&&<Notice error>{actionError}</Notice>}
   </section>;
  }
- return <section aria-label={t("Музыка")} className="panel music-with-volume music-compact music-reference">
-  <SpectrumGraphic bands={spectrum.available&&spectrum.rms>.00001?spectrum.bands:[]} settings={spectrum.settings}/>
-  <div className="music-body"><Audio expanded={expanded} compact openAudio={openAudio}/>
-   <div className="music-cover">{session.artwork?<img src={session.artwork} alt={t("Обложка альбома")}/>:<Icon name="music" size={32}/>}</div>
-   <div className="music-content">
-    <div className="now-playing">
-     <div className="track-meta"><TrackTitle title={session.title} artist={session.artist}/><p title={session.artist||session.source}>{session.artist||session.source}</p></div>
-     <div className="music-controls"><button className="icon-button" disabled={!session.canPrevious||busy} onClick={()=>void command('previous')} aria-label={t("Предыдущая композиция")}><Icon name="previous" size={15}/></button><button className="play-button" disabled={busy||(session.playing?!session.canPause:!session.canPlay)} onClick={()=>void command(session.playing?'pause':'play')} aria-label={session.playing?t("Пауза"):t("Воспроизвести")}><Icon name={session.playing?'pause':'play'}/></button><button className="icon-button" disabled={!session.canNext||busy} onClick={()=>void command('next')} aria-label={t("Следующая композиция")}><Icon name="next" size={15}/></button></div>
-    </div>
-    {value!.sessions.length>1&&<label>{t("Проигрыватель")}<select value={session.id} onChange={e=>{setSelected(e.target.value);localStorage.setItem('sidewidget.media.selected',e.target.value);}}>{value!.sessions.map(s=><option value={s.id} key={s.id}>{s.source} — {s.title||t("Без названия")}</option>)}</select></label>}
-    {session.positionSeconds!=null&&session.durationSeconds!=null&&session.durationSeconds>0?<CommitSlider label={t("Позиция воспроизведения")} timeline value={Math.min(session.positionSeconds,session.durationSeconds)} max={session.durationSeconds} step={1} onCommit={position=>void command('seek',position)} disabled={!session.canSeek||busy}/>:<small className="track-time-unavailable">{t("Время трека недоступно")}</small>}
+ const trackSubtitle=session.artist.trim()||session.appName?.trim();
+ const playbackControls=<div className="music-controls">
+  <button className="icon-button" disabled={!session.canPrevious||busy} onClick={()=>void command('previous')} aria-label={home?t("Предыдущий трек"):t("Предыдущая композиция")}><Icon name="previous" size={15}/></button>
+  <button className="play-button" disabled={busy||(session.playing?!session.canPause:!session.canPlay)} onClick={()=>void command(session.playing?'pause':'play')} aria-label={session.playing?t("Пауза"):t("Воспроизвести")}><Icon name={session.playing?'pause':'play'}/></button>
+  <button className="icon-button" disabled={!session.canNext||busy} onClick={()=>void command('next')} aria-label={home?t("Следующий трек"):t("Следующая композиция")}><Icon name="next" size={15}/></button>
+ </div>;
+ const cover=session.artwork?<MusicCover artwork={session.artwork}/>:<div className="music-cover"><Icon name="music" size={home?22:32}/></div>;
+ const track=<div className="track-meta"><TrackTitle title={session.title} artist={session.artist}/>{trackSubtitle&&<p title={trackSubtitle}>{trackSubtitle}</p>}</div>;
+ const source=!home&&sessions.length>1&&<div className="music-source-field">
+      <select className="music-source" aria-label={t("Проигрыватель")} title={mediaSourceLabel(session)} value={session.id}
+       onChange={e=>selectSource(e.target.value)}>
+       <button type="button"><span className="music-source-current">{mediaSourceName(session)}</span></button>
+       {sessions.map(s=><option value={s.id} key={s.id}>{mediaSourceLabel(s)}</option>)}
+      </select>
+ </div>;
+ const position=session.positionSeconds;
+ const duration=session.durationSeconds;
+ const timeline=position!=null&&duration!=null&&duration>0
+  ?<CommitSlider key={home?trackKey:undefined} label={t("Позиция воспроизведения")} timeline inline={home} playbackControls={home?undefined:playbackControls} waveform={progress=><SessionWaveform key={trackKey} id={session.id} title={session.title} artist={session.artist} duration={duration} expanded={expanded} progress={progress}/>} value={Math.min(position,duration)} max={duration} step={1} onCommit={position=>void command('seek',position)} disabled={!session.canSeek||(!home&&busy)}/>
+  :home?<div className="home-player-range">
+   <span>{timeLabel(position)}</span>
+   <input type="range" aria-label={t("Позиция воспроизведения")} title={t("Время трека недоступно")} disabled/>
+   <span>{timeLabel(duration)}</span>
+  </div>:<><small className="track-time-unavailable">{t("Время трека недоступно")}</small>{playbackControls}</>;
+ return <section aria-label={t("Музыка")} className={`panel music-with-volume music-compact music-reference${home?' home-player':''}`}>
+  {queue}
+  {session.artwork&&<img className="music-glass-art" src={session.artwork} alt="" aria-hidden="true"/>}
+  <Audio expanded={expanded} compact horizontal={home} playback={playback} openAudio={openAudio} renderCompact={(volume,actions,audioError)=>
+   <>
+   {home&&actions}
+   <div className={home?'home-player-body':'music-body'}>
+    {home?<>
+     <div className="home-player-track">{cover}{track}{playbackControls}</div>
+     {timeline}
+     <PlayerVolume key={session.id} id={session.id} expanded={expanded}/>
+    </>:<>
+     {volume}
+     {cover}
+     {track}
+     <div className="music-toolbar">{actions}{source}</div>
+     <div className="music-playback">{timeline}</div>
+    </>}
     {actionError&&<Notice error>{actionError}</Notice>}
+    {audioError}
    </div>
-  </div>
+   </>
+  }/>
  </section>;
+}
+
+function MusicCover({artwork}:{artwork:string}) {
+ const dialog=useRef<HTMLDialogElement>(null);
+ const label=t("Увеличить обложку");
+ return <>
+  <button type="button" className="music-cover" aria-label={label} title={label} aria-haspopup="dialog" onClick={()=>dialog.current?.showModal()}>
+   <img src={artwork} alt=""/>
+  </button>
+  <dialog ref={dialog} className="music-cover-preview" aria-label={t("Обложка альбома")} onClick={event=>{
+   if(event.target===event.currentTarget)event.currentTarget.close();
+  }}>
+   <button type="button" className="music-cover-preview-button" aria-label={t("Закрыть")} onClick={()=>dialog.current?.close()}>
+    <img src={artwork} alt=""/>
+   </button>
+  </dialog>
+ </>;
+}
+
+function mediaSourceName(session:MediaSession) {
+ return session.appName?.trim()||t("Проигрыватель");
+}
+
+function mediaSourceLabel(session:MediaSession) {
+ const appName=mediaSourceName(session);
+ const context=session.title.trim()||t("Без названия");
+ return `${appName}: ${context}`;
 }
 
 function TrackTitle({title,artist}:{title:string;artist:string}) {
@@ -62,7 +164,7 @@ function TrackTitle({title,artist}:{title:string;artist:string}) {
  async function copy(){setCopied(false);await run(async()=>{if(nativeAvailable)await invoke('clipboard.text',{text});else await navigator.clipboard.writeText(text);setCopied(true);clearTimeout(timer.current);timer.current=setTimeout(()=>setCopied(false),1800);});}
  return <><button className="track-title" disabled={!title.trim()||busy} aria-label={t("Копировать исполнителя и название трека")} title={text?t("{track} · Копировать",{track:text}):undefined} onClick={()=>void copy()}><strong>{title||t("Без названия")}</strong></button>{copied&&<Notice>{t("Скопировано")}</Notice>}{error&&<Notice error>{error}</Notice>}</>;
 }
-function CommitSlider({label,value,max=1,step=.01,onCommit,disabled=false,valueBelow=false,vertical=false,timeline=false}:{label:string;value:number;max?:number;step?:number;onCommit:(value:number)=>void;disabled?:boolean;valueBelow?:boolean;vertical?:boolean;timeline?:boolean}) {
+function CommitSlider({label,value,max=1,step=.01,onCommit,disabled=false,valueBelow=false,vertical=false,timeline=false,inline=false,live=false,waveform,playbackControls}:{label:string;value:number;max?:number;step?:number;onCommit:(value:number)=>void;disabled?:boolean;valueBelow?:boolean;vertical?:boolean;timeline?:boolean;inline?:boolean;live?:boolean;waveform?:(progress:number)=>ReactNode;playbackControls?:ReactNode}) {
  const [draft,setDraft]=useState(value);const editing=useRef(false);const dirty=useRef(false);const external=useRef(value);external.current=value;
  const slider=useRef<HTMLLabelElement>(null);const latest=useRef({draft,disabled,onCommit});latest.current={draft,disabled,onCommit};
  useEffect(()=>{
@@ -79,13 +181,142 @@ function CommitSlider({label,value,max=1,step=.01,onCommit,disabled=false,valueB
   return()=>element.removeEventListener('wheel',wheel);
  },[max,timeline]);
  useEffect(()=>{if(!editing.current)setDraft(value);},[value]);
- function cancel(){if(!editing.current)return;editing.current=false;dirty.current=false;latest.current.draft=external.current;setDraft(external.current);}
- useEffect(()=>{window.addEventListener('blur',cancel);return()=>window.removeEventListener('blur',cancel);},[]);
- function commit(){const wasEditing=editing.current;editing.current=false;if(dirty.current){dirty.current=false;onCommit(latest.current.draft);}else if(wasEditing){latest.current.draft=external.current;setDraft(external.current);}}
+ function cancel(){if(!editing.current)return;editing.current=false;dirty.current=false;if(!live){latest.current.draft=external.current;setDraft(external.current);}}
+ useEffect(()=>{window.addEventListener('blur',cancel);return()=>window.removeEventListener('blur',cancel);},[live]);
+ function commit(){const wasEditing=editing.current;editing.current=false;if(live)return;if(dirty.current){dirty.current=false;onCommit(latest.current.draft);}else if(wasEditing){latest.current.draft=external.current;setDraft(external.current);}}
+ function change(next:number){
+  latest.current.draft=next;
+  setDraft(next);
+  if(live)onCommit(next);
+  else{editing.current=true;dirty.current=true;}
+ }
  const displayValue=max===1&&!timeline?`${Math.round(draft*100)}%`:timeLabel(draft);
- return <label ref={slider} className={`slider-label${vertical?' vertical-volume':''}${timeline?' track-timeline':''}`}><span className={timeline?'sr-only':undefined}>{label}{!timeline&&!valueBelow&&<span>{displayValue}</span>}</span><input type="range" title={max===1&&!timeline?t("Колесо мыши: изменить громкость на 2%"):undefined} aria-orientation={vertical?'vertical':undefined} min={0} max={max} step={step} value={draft} disabled={disabled} onPointerDown={event=>{editing.current=true;try{event.currentTarget.setPointerCapture?.(event.pointerId);}catch{}}} onPointerCancel={cancel} onLostPointerCapture={cancel} onChange={e=>{editing.current=true;dirty.current=true;latest.current.draft=Number(e.target.value);setDraft(latest.current.draft);}} onPointerUp={commit} onKeyUp={commit} onBlur={commit}/>{timeline&&<span className="track-times"><span title={t("Прошло / длительность")}>{displayValue} / {timeLabel(max)}</span><span title={t("Осталось")}>{t("Осталось {time}",{time:timeLabel(Math.max(0,max-draft))})}</span></span>}{valueBelow&&<small className="slider-value">{displayValue}</small>}</label>;
+ const progress=Math.min(1,Math.max(0,draft/max));
+ const input=<input type="range" title={max===1&&!timeline?t("Колесо мыши: изменить громкость на 2%"):undefined} aria-label={inline?label:undefined} aria-valuetext={inline?displayValue:undefined} aria-orientation={vertical?'vertical':undefined} min={0} max={max} step={step} value={draft} disabled={disabled}
+  style={live?{'--range-progress':progress} as CSSProperties:undefined}
+  onPointerDown={event=>{
+   if(live&&event.button!==0)return;
+   editing.current=true;
+   if(!live)try{event.currentTarget.setPointerCapture?.(event.pointerId);}catch{}
+  }}
+  onPointerCancel={cancel} onLostPointerCapture={cancel} onChange={event=>change(event.currentTarget.valueAsNumber)} onPointerUp={commit} onKeyUp={commit} onBlur={commit}/>;
+ const scrubber=<span className="track-scrubber" style={{'--track-progress':progress} as CSSProperties}>{waveform?.(progress)}{input}</span>;
+ if(inline)return <label ref={slider} className={`home-player-range ${timeline?'track-timeline':'home-player-volume'}`}>
+  <span>{timeline?displayValue:label}</span>
+  {timeline?scrubber:input}
+  <span>{timeline?timeLabel(max):displayValue}</span>
+ </label>;
+ if(timeline)return <>
+  <label ref={slider} className="slider-label track-timeline">
+   <span className="sr-only">{label}</span>
+   {scrubber}
+  </label>
+  <div className="track-times">
+   <span title={t("Прошло / длительность")}>{displayValue} / {timeLabel(max)}</span>
+   {playbackControls}
+   <span title={t("Осталось")}>{t("Осталось {time}",{time:timeLabel(Math.max(0,max-draft))})}</span>
+  </div>
+ </>;
+ return <label ref={slider} className={`slider-label${vertical?' vertical-volume':''}`}>
+  <span>{label}{!valueBelow&&<span>{displayValue}</span>}</span>
+  {input}
+  {valueBelow&&<small className="slider-value">{displayValue}</small>}
+ </label>;
 }
-export function Audio({expanded,compact=false,openAudio,openSettings}:{expanded:boolean;compact?:boolean;openAudio?:()=>void;openSettings?:()=>void}) {
+function PlayerVolume({id,expanded}:{id:string;expanded:boolean}) {
+ const label=t("Громкость источника");
+ type VolumeState={level:{volume:number;muted:boolean}|null};
+ const {value,setValue,error}=usePoll<VolumeState>('media.volume',expanded,1000,id);
+ return value?.level?<LiveVolumeSlider label={label} inline value={value.level.volume} write={async volume=>{
+  const next=await invoke<VolumeState>('media.volume',{id,volume});
+  setValue(next);
+ }}/>:
+  <div className="home-player-range home-player-volume">
+   <span>{label}</span><input type="range" aria-label={label} title={t(error||(value?"Громкость источника недоступна.":"Получаем громкость…"))} disabled/><span>—</span>
+  </div>;
+}
+
+function LiveVolumeSlider({label,value,write,inline,vertical,valueBelow,disabled}:{
+ label:string;value:number;write:(volume:number)=>Promise<void>;inline?:boolean;vertical?:boolean;valueBelow?:boolean;disabled?:boolean;
+}) {
+ const {run,error}=useAction();
+ const [draft,setDraft]=useState<number>();
+ const pending=useRef<number|undefined>(undefined);
+ const writing=useRef(false);
+ function change(volume:number){
+  setDraft(volume);
+  pending.current=volume;
+  if(writing.current)return;
+  writing.current=true;
+  void run(async()=>{
+   try{
+    // Keep requests in order and coalesce positions while a write is in flight.
+    while(pending.current!==undefined){
+     const next=pending.current;
+     pending.current=undefined;
+     await write(next);
+    }
+   }finally{
+    pending.current=undefined;
+    writing.current=false;
+    setDraft(undefined);
+   }
+  });
+ }
+ return <><CommitSlider label={label} value={draft??value} onCommit={change} inline={inline} vertical={vertical} valueBelow={valueBelow} disabled={disabled} live/>
+  {error&&<Notice error>{error}</Notice>}</>;
+}
+type PlaybackSources={sessions:MediaSession[];selectedId?:string;selectSource:(id:string)=>void};
+
+function PlaybackPicker({devices,playback,selectOutput,readError}:{
+ devices:AudioState['devices']|undefined;playback:PlaybackSources;selectOutput:(id:string)=>Promise<void>;readError:string;
+}) {
+ const dialog=useRef<HTMLDialogElement>(null);
+ const title=useId();
+ const {run,busy,error,setError}=useAction();
+ const label=t("Устройство вывода");
+ const outputs=devices?.filter(device=>device.flow==='output');
+ const active=outputs?.find(device=>device.default);
+ function chooseOutput(id:string){
+  if(busy)return;
+  if(id===active?.id){dialog.current?.close();return;}
+  void run(async()=>{await selectOutput(id);dialog.current?.close();});
+ }
+ return <>
+  <button type="button" className="icon-button" aria-label={label} title={active?label+' · '+active.name:label} aria-haspopup="dialog" onClick={()=>{
+   setError('');
+   dialog.current?.showModal();
+  }}><Icon name="headphones"/></button>
+  <dialog ref={dialog} className="playback-picker" aria-labelledby={title}>
+   <div className="section-heading">
+    <h2 id={title}>{label}</h2>
+    <button type="button" className="icon-button" aria-label={t("Закрыть")} onClick={()=>dialog.current?.close()}><Icon name="close"/></button>
+   </div>
+   {outputs?.length?<div className="playback-options">{outputs.map(device=>
+    <button type="button" key={device.id} aria-pressed={device.default} disabled={busy} onClick={()=>chooseOutput(device.id)}>
+     <span>{device.name}</span>{device.default&&<Icon name="check"/>}
+    </button>
+   )}</div>:<p role="status">{t(readError||(outputs?"Нет доступных устройств вывода.":"Получаем устройства…"))}</p>}
+   {error&&<Notice error>{error}</Notice>}
+   {playback.sessions.length>0&&<div className="playback-sources">
+    <h3>{t("Источник воспроизведения")}</h3>
+    <div className="playback-options">{playback.sessions.map(session=>
+     <button type="button" key={session.id} aria-pressed={session.id===playback.selectedId} disabled={busy} onClick={()=>{
+      playback.selectSource(session.id);dialog.current?.close();
+     }}>
+      <span>{mediaSourceLabel(session)}</span>{session.id===playback.selectedId&&<Icon name="check"/>}
+     </button>
+    )}</div>
+   </div>}
+  </dialog>
+ </>;
+}
+
+export function Audio({expanded,compact=false,horizontal=false,playback,openAudio,openSettings,renderCompact}:{
+ expanded:boolean;compact?:boolean;horizontal?:boolean;openAudio?:()=>void;openSettings?:()=>void;
+ playback?:PlaybackSources;
+ renderCompact?:(volume:ReactNode,actions:ReactNode,error:ReactNode)=>ReactNode;
+}) {
  const {value,setValue,error}=usePoll<AudioState>('audio.get',expanded,4000);const {run,error:actionError,busy}=useAction();const levelRevision=useRef(0);
  useEffect(()=>bridge.subscribe(event=>{
   if(event.type!=='audio.level.changed')return;
@@ -94,30 +325,40 @@ export function Audio({expanded,compact=false,openAudio,openSettings}:{expanded:
   levelRevision.current++;
   setValue(current=>({...current,available:true,devices:current?.devices??[],sessions:current?.sessions??[],volume,muted}));
  }),[setValue]);
- const update=(params:object)=>void run(async()=>{const started=levelRevision.current;const next=await invoke<AudioState>('audio.set',params);setValue(current=>levelRevision.current===started?next:{...next,volume:current?.volume??next.volume,muted:current?.muted??next.muted});});
- if(compact)return <div className="music-audio">
-  {value?.volume!=null?<CommitSlider label={t("Общая громкость")} vertical valueBelow value={value.volume} onCommit={volume=>update({volume})} disabled={busy}/>:<div className="volume-unavailable" title={t(error||value?.message||"Получаем громкость…")}><Icon name="soundOff"/><small role="status">{t(error||value?.message||"Получаем громкость…")}</small></div>}
-  <div className="volume-actions">
-   {openAudio&&<MusicRemoteButton/>}
+ async function setAudio(params:object){
+  const started=levelRevision.current;
+  const next=await invoke<AudioState>('audio.set',params);
+  setValue(current=>levelRevision.current===started?next:{...next,volume:current?.volume??next.volume,muted:current?.muted??next.muted});
+ }
+ const update=(params:object)=>void run(()=>setAudio(params));
+ if(compact){
+  const volume=horizontal?null:value?.volume!=null?<CommitSlider label={t("Общая громкость")} vertical valueBelow value={value.volume} onCommit={volume=>update({volume})} disabled={busy}/>
+   :<div className="volume-unavailable" title={t(error||value?.message||"Получаем громкость…")}><Icon name="soundOff"/><small role="status">{t(error||value?.message||"Получаем громкость…")}</small></div>;
+  const actions=<div className="volume-actions">
+   {renderCompact&&<MusicRemoteButton/>}
+   {playback&&nativeAvailable&&<PlaybackPicker devices={value?.devices} playback={playback} readError={error} selectOutput={async id=>{
+    setValue(await invoke<AudioState>('audio.output.select',{id}));
+   }}/>}
    {typeof value?.muted==='boolean'&&<button className="icon-button" disabled={busy} aria-label={value.muted?t("Включить общий звук"):t("Выключить общий звук")} title={value.muted?t("Включить общий звук"):t("Выключить общий звук")} onClick={()=>update({muted:!value.muted})}><Icon name={value.muted?'soundOff':'sound'}/></button>}
-   <AudioMixerMenu sessions={value?.sessions??[]} busy={busy} update={update} error={actionError}/>
+   <AudioMixerMenu sessions={value?.sessions??[]} busy={busy} update={update} setAudio={setAudio} error={actionError}/>
    {openAudio&&<button className="icon-button" aria-label={t("Все настройки звука")} title={t("Все настройки звука")} onClick={openAudio}><Icon name="settings"/></button>}
    {openSettings&&<button className="icon-button" aria-label={t("Настройки")} title={t("Настройки панели")} onClick={openSettings}><Icon name="gear"/></button>}
-  </div>
-  {actionError&&<Notice error>{actionError}</Notice>}
- </div>;
+  </div>;
+  const notice=actionError&&<Notice error>{actionError}</Notice>;
+  return renderCompact?renderCompact(volume,actions,notice):<div className="music-audio">{volume}{actions}{notice}</div>;
+ }
 
  return <div className={`stack${compact?' music-audio':''}`}><VisualizerSettingsPanel/>{!compact&&<p>{t("Общая громкость Windows и отдельные аудиосессии. Громкость музыки здесь не привязана к выбранному проигрывателю.")}</p>}
-  {value&&(value.available||value.devices.length>0)?<>{value.volume!=null?<CommitSlider label={t("Общая громкость")} vertical={compact} valueBelow={compact} value={value.volume} onCommit={volume=>update({volume})} disabled={busy}/>:<Notice>{t("Общая громкость недоступна.")}</Notice>}<div className={compact?'volume-actions':'actions'}>{typeof value.muted==='boolean'&&<button className={compact?'icon-button':undefined} disabled={busy} aria-label={value.muted?t("Включить общий звук"):t("Выключить общий звук")} title={value.muted?t("Включить общий звук"):t("Выключить общий звук")} onClick={()=>update({muted:!value.muted})}>{compact?<Icon name={value.muted?'soundOff':'sound'}/>:value.muted?t("Включить общий звук"):t("Выключить общий звук")}</button>}{compact&&expanded&&<AudioMixerMenu sessions={value.sessions} busy={busy} update={update} error={actionError}/>}{compact&&openAudio&&<button className="icon-button" aria-label={t("Все настройки звука")} title={t("Все настройки звука")} onClick={openAudio}><Icon name="settings"/></button>}{compact&&openSettings&&<button className="icon-button" aria-label={t("Настройки")} title={t("Настройки панели")} onClick={openSettings}><Icon name="gear"/></button>}</div>
+  {value&&(value.available||value.devices.length>0)?<>{value.volume!=null?<CommitSlider label={t("Общая громкость")} vertical={compact} valueBelow={compact} value={value.volume} onCommit={volume=>update({volume})} disabled={busy}/>:<Notice>{t("Общая громкость недоступна.")}</Notice>}<div className={compact?'volume-actions':'actions'}>{typeof value.muted==='boolean'&&<button className={compact?'icon-button':undefined} disabled={busy} aria-label={value.muted?t("Включить общий звук"):t("Выключить общий звук")} title={value.muted?t("Включить общий звук"):t("Выключить общий звук")} onClick={()=>update({muted:!value.muted})}>{compact?<Icon name={value.muted?'soundOff':'sound'}/>:value.muted?t("Включить общий звук"):t("Выключить общий звук")}</button>}{compact&&expanded&&<AudioMixerMenu sessions={value.sessions} busy={busy} update={update} setAudio={setAudio} error={actionError}/>}{compact&&openAudio&&<button className="icon-button" aria-label={t("Все настройки звука")} title={t("Все настройки звука")} onClick={openAudio}><Icon name="settings"/></button>}{compact&&openSettings&&<button className="icon-button" aria-label={t("Настройки")} title={t("Настройки панели")} onClick={openSettings}><Icon name="gear"/></button>}</div>
   {!compact&&<><h2>{t("Микрофон по умолчанию")}</h2>{typeof value.microphoneMuted==='boolean'?<button disabled={busy} onClick={()=>update({microphoneMuted:!value.microphoneMuted})}>{value.microphoneMuted?t("Включить микрофон"):t("Выключить микрофон")}</button>:<Notice>{t("Состояние микрофона недоступно.")}</Notice>}<small>{t("Меняется только устройство ввода по умолчанию, не все микрофоны системы.")}</small>
   <h2>{t("Устройства")}</h2><div className="list">{value.devices.map(device=><div className="device-row" key={device.id}><span>{device.name}</span><small>{device.flow==='input'?t("Ввод"):t("Вывод")} {device.default?t("· по умолчанию"):''}</small></div>)}</div>
-  <h2>{t("Микшер приложений")}</h2>{value.sessions.length?value.sessions.map(session=><div className="mixer-session" key={session.id}><CommitSlider label={session.name} value={session.volume} onCommit={volume=>update({sessionId:session.id,volume})} disabled={busy}/><button className="quiet" disabled={busy} onClick={()=>update({sessionId:session.id,muted:!session.muted})}>{session.muted?t("Включить звук"):t("Выключить звук")}</button></div>):<p>{t("Активных аудиосессий нет.")}</p>}</>}</>:<Notice>{t(error||value?.message||"Получаем устройства…")}</Notice>}
+  <h2>{t("Микшер приложений")}</h2>{value.sessions.length?value.sessions.map(session=><div className="mixer-session" key={session.id}><LiveVolumeSlider label={session.name} value={session.volume} write={volume=>setAudio({sessionId:session.id,volume})} disabled={busy}/><button className="quiet" disabled={busy} onClick={()=>update({sessionId:session.id,muted:!session.muted})}>{session.muted?t("Включить звук"):t("Выключить звук")}</button></div>):<p>{t("Активных аудиосессий нет.")}</p>}</>}</>:<Notice>{t(error||value?.message||"Получаем устройства…")}</Notice>}
   {actionError&&<Notice error>{actionError}</Notice>}{!compact&&<button onClick={()=>void run(()=>invoke('quick.open',{target:'sound'}))}>{t("Открыть настройки звука Windows")}</button>}
  </div>;
 }
 
 
-function AudioMixerMenu({sessions,busy,update,error}:{sessions:AudioState['sessions'];busy:boolean;update:(params:object)=>void;error:string}) {
+function AudioMixerMenu({sessions,busy,update,setAudio,error}:{sessions:AudioState['sessions'];busy:boolean;update:(params:object)=>void;setAudio:(params:object)=>Promise<void>;error:string}) {
  const [opened,setOpened]=useState(false);const trigger=useRef<HTMLButtonElement>(null);const menu=useRef<HTMLDivElement>(null);
  const [position,setPosition]=useState({left:8,top:8});
  function close(focus=false){setOpened(false);if(focus)trigger.current?.focus();}
@@ -139,7 +380,7 @@ function AudioMixerMenu({sessions,busy,update,error}:{sessions:AudioState['sessi
   {opened&&createPortal(<div ref={menu} role="dialog" aria-label={t("Микшер приложений")} className="audio-mixer-menu" style={position} onBlur={event=>{if(event.relatedTarget&&!event.currentTarget.contains(event.relatedTarget as Node)&&event.relatedTarget!==trigger.current)close();}} onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();close(true);}}}>
    <div className="section-heading"><h2>{t("Микшер приложений")}</h2><button className="icon-button" aria-label={t("Закрыть микшер")} onClick={()=>close(true)}><Icon name="close"/></button></div>
    {sessions.length?<div className="audio-mixer-columns">{sessions.map(session=><div className="audio-mixer-channel" key={session.id}>
-    <strong title={session.name}>{session.name}</strong><CommitSlider label={t("Громкость: {name}",{name:session.name})} vertical valueBelow value={session.volume} disabled={busy} onCommit={volume=>update({sessionId:session.id,volume})}/>
+    <strong title={session.name}>{session.name}</strong><LiveVolumeSlider label={t("Громкость: {name}",{name:session.name})} vertical valueBelow value={session.volume} disabled={busy} write={volume=>setAudio({sessionId:session.id,volume})}/>
     <button className="icon-button" disabled={busy} aria-label={session.muted?t("Включить звук: {name}",{name:session.name}):t("Выключить звук: {name}",{name:session.name})} title={session.muted?t("Включить звук: {name}",{name:session.name}):t("Выключить звук: {name}",{name:session.name})} onClick={()=>update({sessionId:session.id,muted:!session.muted})}><Icon name={session.muted?'soundOff':'sound'}/></button>
    </div>)}</div>:<p>{t("Активных аудиосессий нет. Запустите звук в приложении.")}</p>}
    {error&&<Notice error>{error}</Notice>}

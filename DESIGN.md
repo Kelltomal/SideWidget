@@ -20,6 +20,15 @@ colors:
   error-text: "#ffc8c1"
   error-surface: "#352725"
   error-line: "#7d524e"
+  light-background: "#f4f5f6"
+  light-text: "#20262c"
+  light-muted: "#59636e"
+  light-accent: "#455d74"
+  light-control: "#e2e7ec"
+  light-control-hover: "#d4dce4"
+  light-line: "#d4dbe1"
+  light-error-text: "#93372d"
+  field-outline: "#7b8793"
 typography:
   body:
     fontFamily: "Medeo, 'Segoe UI', sans-serif"

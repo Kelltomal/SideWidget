@@ -10,17 +10,26 @@ using SideWidget.Remote;
 
 namespace SideWidget.App;
 
-sealed class NextMusicBridge(string? keyPath = null, int port = 47832) : IDisposable
+sealed class NextMusicBridge(string? keyPath = null, int port = 47832, MusicHistory? history = null, Action? playing = null) : IDisposable
 {
     const string Origin = "https://music.yandex.ru";
     const string KeyHeader = "X-SideWidget-Next-Music";
-    static readonly string DefaultKeyPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "SideWidget", "NextMusic", "bridge.key");
+    static string DefaultKeyPath => NextMusicSetup.Default.KeyPath;
 
     readonly object gate = new();
     readonly CancellationTokenSource lifetime = new();
     Task<WebApplication>? server;
+    volatile byte[] expectedKey = [];
     Playback? pending;
+    volatile RemotePlayback? observed;
+    long observeUntil;
+
+    public RemotePlayback? ReadPlayback()
+    {
+        var now = Environment.TickCount64;
+        Interlocked.Exchange(ref observeUntil, now + 2500);
+        return observed is { } sample && now - sample.Timestamp < 2500 ? sample : null;
+    }
     bool disposed;
 
     sealed record Playback(string RequestId, string TrackId, Func<bool> Allowed)
@@ -29,24 +38,33 @@ sealed class NextMusicBridge(string? keyPath = null, int port = 47832) : IDispos
         public bool Taken;
     }
 
-    public static bool Installed => File.Exists(DefaultKeyPath);
+    public static bool Installed => NextMusicSetup.Default.Installed;
 
-    public static bool IsSource(string? source)
+    public static bool IsSource(string? source) => MusicRoom.IsNextMusic(source);
+
+    string? ReadKey()
     {
-        if (string.IsNullOrEmpty(source)) return false;
-        int delimiter = source.LastIndexOf(':');
-        if (delimiter > 0 && Guid.TryParseExact(source.AsSpan(delimiter + 1), "N", out _))
-            source = source[..delimiter];
+        try { return NextMusicSetup.ReadKey(keyPath ?? DefaultKeyPath); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
+    }
 
-        return source.Equals("com.nextmusic.client", StringComparison.OrdinalIgnoreCase) ||
-            source.Equals("Next Music.exe", StringComparison.OrdinalIgnoreCase) ||
-            source.Equals("Next Music", StringComparison.OrdinalIgnoreCase) ||
-            source.Equals("next-music", StringComparison.OrdinalIgnoreCase);
+    // Receive tracks started directly in Next Music as soon as the add-on is connected.
+    public void Listen()
+    {
+        if (history is null || keyPath is null && !Installed || ReadKey() is not { } key) return;
+        lock (gate)
+        {
+            if (disposed || pending is not null) return;
+            if (!expectedKey.AsSpan().SequenceEqual(Encoding.ASCII.GetBytes(key))) expectedKey = Encoding.ASCII.GetBytes(key);
+            if (server is not { IsFaulted: false, IsCanceled: false }) server = Start(lifetime.Token);
+        }
     }
 
     public async Task Play(string normalizedUrl, Func<bool> allowed)
     {
-        if (!File.Exists(keyPath ?? DefaultKeyPath))
+        // The user can repair the add-on while the loopback server is running.
+        var key = ReadKey();
+        if (key is null || keyPath is null && NextMusicSetup.Default.StandardInstall && !Installed)
             throw new RemoteFault("Подключите дополнение SideWidget к Next Music на ПК-хосте.");
 
         var request = new Playback(Guid.NewGuid().ToString("N"), normalizedUrl[(normalizedUrl.LastIndexOf('/') + 1)..], allowed);
@@ -56,6 +74,7 @@ sealed class NextMusicBridge(string? keyPath = null, int port = 47832) : IDispos
         {
             if (disposed || !allowed()) throw new RemoteFault("Доступ к пульту отозван или пульт выключен.");
             if (pending is not null) throw new RemoteFault("Предыдущий трек ещё запускается.");
+            expectedKey = Encoding.ASCII.GetBytes(key);
             pending = request;
             token = lifetime.Token;
             if (server is not { IsFaulted: false, IsCanceled: false }) server = Start(token);
@@ -65,7 +84,16 @@ sealed class NextMusicBridge(string? keyPath = null, int port = 47832) : IDispos
         try
         {
             await starting;
-            var outcome = await request.Result.Task.WaitAsync(TimeSpan.FromSeconds(15), token);
+            if (keyPath is null) NextMusicSetup.Default.StartIfNeeded(allowed);
+            var deadline = Environment.TickCount64 + 30000;
+            while (!request.Result.Task.IsCompleted)
+            {
+                if (!allowed()) throw new RemoteFault("Доступ к пульту отозван или пульт выключен.");
+                if (Environment.TickCount64 >= deadline) throw new TimeoutException();
+                await Task.WhenAny(request.Result.Task, Task.Delay(250, token));
+                token.ThrowIfCancellationRequested();
+            }
+            var outcome = await request.Result.Task;
             switch (outcome)
             {
                 case "playing": return;
@@ -97,26 +125,23 @@ sealed class NextMusicBridge(string? keyPath = null, int port = 47832) : IDispos
 
     async Task<WebApplication> Start(CancellationToken token)
     {
-        var key = (await File.ReadAllTextAsync(keyPath ?? DefaultKeyPath, token)).Trim();
-        if (key.Length != 64 || !key.All(Uri.IsHexDigit)) throw new IOException("Invalid Next Music bridge key.");
-        var expected = Encoding.ASCII.GetBytes(key);
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [] });
         builder.Logging.ClearProviders();
         builder.WebHost.UseKestrel(options =>
         {
             options.AddServerHeader = false;
-            options.Limits.MaxRequestBodySize = 512;
+            options.Limits.MaxRequestBodySize = 4096;
             options.Limits.MaxConcurrentConnections = 8;
             options.Limits.RequestHeadersTimeout = TimeSpan.FromSeconds(5);
             options.Listen(IPAddress.Loopback, port);
         });
         var host = builder.Build();
-        host.Run(context => Handle(context, expected));
+        host.Run(Handle);
         try { await host.StartAsync(token); return host; }
         catch { await host.DisposeAsync(); throw; }
     }
 
-    async Task Handle(HttpContext context, byte[] expected)
+    async Task Handle(HttpContext context)
     {
         var request = context.Request;
         var response = context.Response;
@@ -146,7 +171,8 @@ sealed class NextMusicBridge(string? keyPath = null, int port = 47832) : IDispos
         }
 
         var supplied = request.Headers[KeyHeader].ToString();
-        if (supplied.Length != expected.Length || !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(supplied), expected))
+        var expected = expectedKey;
+        if (supplied.Length != 64 || !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(supplied), expected))
         {
             response.StatusCode = StatusCodes.Status403Forbidden;
             return;
@@ -157,15 +183,18 @@ sealed class NextMusicBridge(string? keyPath = null, int port = 47832) : IDispos
             Playback? work;
             lock (gate)
             {
-                work = pending is { Taken: false } candidate && candidate.Allowed() ? candidate : null;
+                work = ReferenceEquals(expected, expectedKey) && pending is { Taken: false } candidate &&
+                    candidate.Allowed() ? candidate : null;
                 if (work is not null) work.Taken = true;
             }
-            if (work is null) response.StatusCode = StatusCodes.Status204NoContent;
-            else await response.WriteAsJsonAsync(new { work.RequestId, work.TrackId }, context.RequestAborted);
+            if (work is not null) await response.WriteAsJsonAsync(new { work.RequestId, work.TrackId }, context.RequestAborted);
+            else if (Interlocked.Read(ref observeUntil) > Environment.TickCount64)
+                await response.WriteAsJsonAsync(new { observe = true }, context.RequestAborted);
+            else response.StatusCode = StatusCodes.Status204NoContent;
             return;
         }
 
-        if (HttpMethods.IsPost(request.Method) && request.Path == "/result" && request.HasJsonContentType())
+        if (HttpMethods.IsPost(request.Method) && (request.Path == "/result" || request.Path == "/playing") && request.HasJsonContentType())
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
             timeout.CancelAfter(TimeSpan.FromSeconds(3));
@@ -173,6 +202,30 @@ sealed class NextMusicBridge(string? keyPath = null, int port = 47832) : IDispos
             {
                 using var data = await JsonDocument.ParseAsync(request.Body, new JsonDocumentOptions { MaxDepth = 2 }, timeout.Token);
                 var result = data.RootElement;
+                if (request.Path == "/playing")
+                {
+                    string? Field(string name) => result.ValueKind == JsonValueKind.Object && result.TryGetProperty(name, out var value)
+                        && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+                    var track = Field("trackId");
+                    var title = Field("title");
+                    var artist = Field("artist") ?? "";
+                    if (track is not { Length: > 0 and <= 20 } || !track.All(char.IsAsciiDigit) ||
+                        string.IsNullOrWhiteSpace(title) || title.Length > 240 || artist.Length > 240)
+                    {
+                        response.StatusCode = StatusCodes.Status400BadRequest;
+                        return;
+                    }
+                    if (!ReferenceEquals(expected, expectedKey)) { response.StatusCode = StatusCodes.Status403Forbidden; return; }
+                    var sample = RemotePlayback.FromPlayer(LastMusicPlayer.Next, title, artist, result);
+                    if (sample is not null) observed = sample;
+                    if (sample?.Playing != false)
+                    {
+                        playing?.Invoke();
+                        history?.Observe(LastMusicPlayer.Next, title, artist, Origin + "/track/" + track);
+                    }
+                    response.StatusCode = StatusCodes.Status204NoContent;
+                    return;
+                }
                 if (result.ValueKind != JsonValueKind.Object || !result.TryGetProperty("requestId", out var id) ||
                     id.ValueKind != JsonValueKind.String || !result.TryGetProperty("outcome", out var outcomeElement) ||
                     outcomeElement.ValueKind != JsonValueKind.String ||
