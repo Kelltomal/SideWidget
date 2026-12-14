@@ -245,6 +245,38 @@ try {
   await command('clear');
   await both('История пока пуста');
   await openQueue();
+  // Exercise the real Next Music loopback protocol from both queue buttons.
+  // Only the player is synthetic. No real account, audio or installed add-on.
+  const ready=next();
+  host.stdin.write('next-music\n');
+  const {addonPort,addonKey}=JSON.parse(await ready);
+  const player=await desktop.browser().newContext();
+  await player.grantPermissions(['local-network-access'],{origin:'https://music.yandex.ru'});
+  const view=await player.newPage();
+  await view.route('https://music.yandex.ru/**',route=>route.fulfill({contentType:'text/html',body:'<title>Next Music fixture</title>'}));
+  await view.goto('https://music.yandex.ru/');
+  await view.evaluate(()=>{
+    window.starts=[];
+    window.nextmusicApi={
+      getCurrentTrack:()=>({id:window.starts.at(-1)??'123'}),
+      getQueueSnapshot:()=>({queue:[]}),getState:()=>({status:'playing'}),
+      playTrackById(id){window.starts.push(id);return true;}
+    };
+  });
+  const script=await readFile(join(root,'src/SideWidget.App/Assets/NextMusic/sidewidget.js'),'utf8');
+  await view.addScriptTag({content:script.replace('127.0.0.1:47832','127.0.0.1:'+addonPort).replace('__SIDEWIDGET_KEY__',addonKey)});
+  await view.waitForFunction(()=>window[Symbol.for('sidewidget.nextmusic.v1')]?.state==='connected',null,{timeout:8000});
+  for(const [client,id] of [[popup,'761'],[page,'762']]){
+    await popup.fill('#track-url','https://music.yandex.ru/track/'+id);
+    await popup.click('#queue-on-pc');
+    await confirmOrder(['Трек '+id]);
+    await client.getByRole('button',{name:'Включить сейчас: Трек '+id}).click();
+    await confirmOrder([]);
+  }
+  assert.deepEqual(await view.evaluate(()=>window.starts),['761','762']);
+  await command('standard-player');
+  await player.close();
+  console.log('PASS Next Music: extension and web queue requested and confirmed both tracks exactly once');
   await command('idle');
   await page.getByText('Сейчас ничего не играет').waitFor();
   await popup.getByText('Трек не выбран').waitFor();
@@ -306,7 +338,8 @@ try {
   await page.locator('.remote-pair').waitFor();
   for(const view of [popup,page])assert.equal(await view.getByText('Трек 741',{exact:true}).count(),0);
   assert.deepEqual(actions,['select','select','pause','next','volume','queue.add','queue.play',
-    'queue.add','queue.add','queue.move','queue.move','queue.remove','queue.remove','track','track','track','queue.add','queue.add'].map(action=>[action,200]));
+    'queue.add','queue.add','queue.move','queue.move','queue.remove','queue.remove','track',
+    'queue.add','queue.play','queue.add','queue.play','track','track','queue.add','queue.add'].map(action=>[action,200]));
   console.log('PASS open tab adoption, current link, popup closure, search through outage, paired phone and packaged extension, bidirectional edits, sent and played history, live updates, search and replay, clear, permission changes, reconnect, idle launch, menu and revocation;', actions.length, 'commands');
 } finally {
   host?.stdin.end('stop\n');

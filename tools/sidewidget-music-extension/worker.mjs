@@ -1,7 +1,7 @@
 import { controlYandexPage, matchesTrackPage, parseTrack, playTrack } from './playback.mjs';
 import { registerTrackMenus } from './context-menu.mjs';
 import { commandPlayer, readPlayer } from './browser-player.mjs';
-import { lanOriginKey, playOnComputer, sendRemoteCommand } from './lan-player.mjs';
+import { lanOriginKey, playbackError, playbackQueue, playOnComputer, sendRemoteCommand } from './lan-player.mjs';
 
 let connection;
 let retryDelay = 1000;
@@ -29,7 +29,7 @@ async function requestLibrary(body, historyVersion = '') {
       clearTimeout(timer);
       libraryRequests.delete(requestId);
       if (response?.ok) resolve(response.state);
-      else reject(Error(response?.message || (body ? 'Нет ответа ПК. Проверьте результат перед повтором.' : 'Нет связи с очередью SideWidget.')));
+      else reject(Error(playbackError(response?.message) || (body ? 'Нет ответа ПК. Проверьте результат перед повтором.' : 'Нет связи с очередью SideWidget.')));
     };
     const timer = setTimeout(finish, body && ['track','queue.play'].includes(body.command) ? 50000 : 4000);
     libraryRequests.set(requestId,{port,finish});
@@ -43,7 +43,7 @@ async function popupState(historyVersion) {
     readPlayer(chrome),
     libraryPort ? requestLibrary(undefined,historyVersion).catch(error=>({libraryError:error.message})) : undefined
   ]);
-  return {ok:true,state:{...player,...library,library:!!library?.queue}};
+  return {ok:true,state:{...player,...library,queue:playbackQueue(library?.queue),library:!!library?.queue}};
 }
 
 async function reportTab() {

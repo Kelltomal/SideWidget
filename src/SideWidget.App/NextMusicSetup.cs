@@ -38,6 +38,40 @@ internal sealed class NextMusicSetup(string local, string roaming, string templa
         return key.Length == 64 && key.All(Uri.IsHexDigit) ? key : null;
     }
 
+    // Upgrade only a previously paired, unmodified SideWidget add-on. Never
+    // infer consent from a player profile, an orphan key or a renamed folder.
+    internal void RefreshBundledAddon()
+    {
+        const string marker = "__SIDEWIDGET_KEY__";
+        try
+        {
+            if (!Available || ReadKey(KeyPath) is not { } key ||
+                new FileInfo(AddonPath) is not { Exists: true, Length: <= 131072, LinkTarget: null } ||
+                new DirectoryInfo(Path.GetDirectoryName(AddonPath)!).LinkTarget is not null) return;
+            var current = File.ReadAllText(AddonPath);
+            if (!current.Contains(key, StringComparison.Ordinal)) return;
+            var original = current.Replace(key, marker, StringComparison.Ordinal).ReplaceLineEndings("\n");
+            var hash = Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(original)));
+            // Release templates from v0.4.22/v0.4.23 and v0.4.24 respectively.
+            if (hash is not ("9a97f755e2e17597087a815b4577c2ea5ae63ad513f956e286bcae33bb8d09d3" or
+                "1cbe28e26837655c5ace7ae5173fb0d50a5351cd8eca31284e60d72ba00171e2")) return;
+            var script = File.ReadAllText(template);
+            if (!script.Contains(marker, StringComparison.Ordinal) || script.ReplaceLineEndings("\n") == original) return;
+            var temp = AddonPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(temp, script.Replace(marker, key, StringComparison.Ordinal));
+                if (ReadKey(KeyPath) == key && File.ReadAllText(AddonPath) == current)
+                    File.Replace(temp, AddonPath, Path.Combine(Path.GetDirectoryName(KeyPath)!, "sidewidget.js.bak"));
+            }
+            finally { File.Delete(temp); }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // A read-only profile can continue using its existing compatible add-on.
+        }
+    }
+
     public object Connect()
     {
         if (!Available) throw new CommandFault("remote_extension", "Откройте Next Music и включите дополнения.");

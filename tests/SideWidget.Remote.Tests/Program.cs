@@ -75,6 +75,25 @@ File.WriteAllText(setup.AddonPath, "key=" + new string('0',64));
 Check(!setup.Installed, "mismatched Next Music add-on key is not a valid installation");
 setup.Connect();
 Check(setup.Installed && File.ReadAllText(setup.KeyPath) == addonKey, "mismatched script repair preserves the host key");
+var oldScript = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "next-music-0.4.23.js.txt"))
+    .Replace("__SIDEWIDGET_KEY__", addonKey).ReplaceLineEndings("\r\n");
+var addonBackup = Path.Combine(Path.GetDirectoryName(setup.KeyPath)!, "sidewidget.js.bak");
+File.WriteAllText(setup.AddonPath, oldScript);
+setup.RefreshBundledAddon();
+Check(File.ReadAllText(setup.AddonPath) == "key=" + addonKey && File.ReadAllText(addonBackup) == oldScript,
+    "startup updates an opted-in release add-on and backs up the old script without rotating its key");
+setup.RefreshBundledAddon();
+Check(File.ReadAllText(addonBackup) == oldScript, "repeated starts leave the original backup intact");
+foreach (var keep in new[] { oldScript + "// user change", oldScript.Replace(addonKey, new string('0',64)) })
+{
+    File.WriteAllText(setup.AddonPath, keep);
+    setup.RefreshBundledAddon();
+    Check(File.ReadAllText(setup.AddonPath) == keep, "startup preserves modified and unpaired scripts");
+}
+File.Delete(setup.AddonPath);
+setup.RefreshBundledAddon();
+Check(!File.Exists(setup.AddonPath), "startup never reinstalls a removed add-on");
+setup.Connect();
 var addonPort = Port();
 var addonHistory = new MusicHistory(Path.Combine(directory, "addon-history"));
 using (var bridge = new SideWidget.App.NextMusicBridge(setup.KeyPath, addonPort, addonHistory))
@@ -92,15 +111,27 @@ using (var addon = new HttpClient(new HttpClientHandler { UseProxy = false }) { 
     }
     var observed = new { trackId = "709", title = "Сторонний трек", artist = "Исполнитель" };
     Check((await addon.PostAsJsonAsync("/playing", observed)).StatusCode == HttpStatusCode.Forbidden, "history reports require add-on key");
+    Check((await addon.GetAsync("/status")).StatusCode == HttpStatusCode.Forbidden, "bridge diagnostics require authentication");
     addon.DefaultRequestHeaders.Add("X-SideWidget-Next-Music", addonKey);
+    async Task<string?> AddonState()
+    {
+        var status = await addon.GetAsync("/status");
+        Check(status.StatusCode == HttpStatusCode.OK, "the running bridge provides non-consuming diagnostics");
+        var data = await status.Content.ReadFromJsonAsync<JsonElement>();
+        Check(data.EnumerateObject().Count() == 1, "diagnostics never return track or pairing data");
+        return data.GetProperty("state").GetString();
+    }
+    Check(await AddonState() == "waiting", "an installed file and a running host do not establish add-on readiness");
     Check((await addon.PostAsJsonAsync("/playing", observed with { trackId = "https://example.test/1" })).StatusCode == HttpStatusCode.BadRequest,
         "an add-on cannot insert an arbitrary URL into music history");
     Check((await addon.PostAsJsonAsync("/playing", observed)).StatusCode == HttpStatusCode.NoContent &&
         addonHistory.Entries().Single() is { Url: "https://music.yandex.ru/track/709", Played: true, Sent: false },
         "independent playback enters history before the first remote command");
     var playback = bridge.Play("https://music.yandex.ru/track/712", () => true);
+    Check(await AddonState() == "waiting", "history and diagnostic queries cannot take the pending command or count as queue polls");
     var work = await addon.GetFromJsonAsync<JsonElement>("/next");
     Check(work.GetProperty("trackId").GetString() == "712", "idle Next Music receives requested track");
+    Check(await AddonState() == "connected", "a valid next request establishes a live connection");
     Check((await addon.GetAsync("/next")).StatusCode == HttpStatusCode.NoContent, "bridge delivers once");
     var reply = await addon.PostAsJsonAsync("/result", new { requestId = work.GetProperty("requestId").GetString(), outcome = "playing" });
     Check(reply.IsSuccessStatusCode, "Next Music confirms matching request");
@@ -114,10 +145,12 @@ using (var addon = new HttpClient(new HttpClientHandler { UseProxy = false }) { 
     Check((await addon.GetAsync("/next")).StatusCode == HttpStatusCode.Forbidden, "live bridge rejects stale add-on key");
     addon.DefaultRequestHeaders.Remove("X-SideWidget-Next-Music");
     addon.DefaultRequestHeaders.Add("X-SideWidget-Next-Music", replacementKey);
+    Check(await AddonState() == "key-rejected", "rotating the key invalidates the old connection and detects a stale running copy");
     var repairedWork = await addon.GetFromJsonAsync<JsonElement>("/next");
     Check(repairedWork.GetProperty("trackId").GetString() == "713", "repaired bridge delivers without restarting SideWidget");
     await addon.PostAsJsonAsync("/result", new { requestId = repairedWork.GetProperty("requestId").GetString(), outcome = "playing" });
     await afterRepair.WaitAsync(TimeSpan.FromSeconds(2));
+    Check(await AddonState() == "connected", "successful repair clears stale-key diagnostics");
     var authorized = true;
     var revoked = bridge.Play("https://music.yandex.ru/track/712", () => Volatile.Read(ref authorized));
     Volatile.Write(ref authorized, false);

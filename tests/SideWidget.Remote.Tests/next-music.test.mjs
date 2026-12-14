@@ -5,6 +5,50 @@ import {runInNewContext} from 'node:vm';
 
 const addon = await readFile(new URL('../../src/SideWidget.App/Assets/NextMusic/sidewidget.js',import.meta.url),'utf8');
 
+test('a live check distinguishes missing API, lost connection, rejected key and accepted poll without taking extra work',async()=>{
+  const window={};
+  const state=()=>window[Symbol.for('sidewidget.nextmusic.v1')]?.state;
+  const observed=[],urls=[];
+  await new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(Error('missing health updates')),1000);
+    runInNewContext(addon,{
+      location:{origin:'https://music.yandex.ru'},window,AbortSignal,
+      setTimeout(wake){
+        observed.push(state());
+        window.nextmusicApi??={getState:()=>({status:'paused'}),getCurrentTrack:()=>null,
+          playTrackById(){reject(Error('unexpected launch'));}};
+        if(observed.length<4)queueMicrotask(wake);
+        else{clearTimeout(timer);resolve();}
+      },
+      async fetch(url){
+        urls.push(url);
+        if(urls.length===1)throw Error('host not started');
+        return {status:urls.length===2?403:204};
+      },
+    });
+  });
+  assert.deepEqual(observed,['api-unavailable','unreachable','rejected','connected']);
+  assert.deepEqual(urls,Array(3).fill('http://127.0.0.1:47832/next'));
+});
+
+test('background timer delays do not stretch the cold-start grace period beyond the host deadline',async()=>{
+  let now=0;
+  const window={nextmusicApi:{getState:()=>null,getQueueSnapshot:()=>null,getCurrentTrack:()=>null,playTrackById:()=>false}};
+  const firstPoll=await new Promise((resolve,reject)=>{
+    runInNewContext(addon,{
+      location:{origin:'https://music.yandex.ru'},window,AbortSignal,Date:{now:()=>now},
+      setTimeout(wake,delay){
+        if(delay!==250)return;
+        now+=1000;
+        if(now>=30000)reject(Error('host already timed out'));
+        else queueMicrotask(wake);
+      },
+      async fetch(){resolve(now);return {status:204};}
+    });
+  });
+  assert.equal(firstPoll,15000);
+});
+
 test('cold Next Music waits for its API and queue, then confirms only the requested track',async()=>{
   let api,ready=false,playing=false,polls=0;
   const calls=[];
@@ -45,7 +89,7 @@ test('cold Next Music waits for its API and queue, then confirms only the reques
 
 test('a lost confirmation retries only the receipt, never playback', async()=>{
   const results=[];
-  let plays=0;
+  let plays=0,now=0;
   const requestId='2'.repeat(32);
   const api={
     getQueueSnapshot:()=>null,
@@ -57,7 +101,8 @@ test('a lost confirmation retries only the receipt, never playback', async()=>{
     const timer=setTimeout(()=>reject(Error('missing receipt retry')),1000);
     runInNewContext(addon,{
       location:{origin:'https://music.yandex.ru'},window:{nextmusicApi:api},AbortSignal,
-      setTimeout(wake,delay){if(delay===250)queueMicrotask(wake);},
+      Date:{now:()=>now},
+      setTimeout(wake,delay){if(delay===250){now+=delay;queueMicrotask(wake);}},
       async fetch(url,request){
         if(url.endsWith('/next'))return {status:200,json:async()=>({requestId,trackId:'77'})};
         results.push(JSON.parse(request.body));

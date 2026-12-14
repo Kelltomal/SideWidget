@@ -4,7 +4,10 @@
     if (location.origin !== "https://music.yandex.ru") return;
     const marker = Symbol.for("sidewidget.nextmusic.v1");
     if (window[marker]) return;
-    window[marker] = true;
+    // The optional installation check can read the last response without
+    // issuing another /next request, which could consume a queued command.
+    let state = "starting";
+    window[marker] = Object.freeze({ get state() { return state; } });
 
     const endpoint = "http://127.0.0.1:47832";
     const headers = { "X-SideWidget-Next-Music": "__SIDEWIDGET_KEY__" };
@@ -81,11 +84,12 @@
     async function run() {
         // Leave the request on the host while the page and its player are starting.
         // The host checks authorization again when the add-on takes the request.
-        let waiting = 0;
+        let waitingSince = null;
         while (true) {
             const api = window.nextmusicApi;
             if (!api?.playTrackById || !api.getCurrentTrack || !api.getState) {
-                waiting = 0;
+                state = "api-unavailable";
+                waitingSince = null;
                 await delay(250);
                 continue;
             }
@@ -95,12 +99,17 @@
                 ready = !api.getQueueSnapshot || !!api.getQueueSnapshot();
                 hasPlayer = !!api.getState();
             } catch { /* The queue may still be initializing. */ }
-            if (ready) waiting = 0;
+            if (ready) waitingSince = null;
             // Do not claim a cold-start request just because the JS API exists.
             // A live but empty player needs less time than a still-missing player.
-            else if (++waiting < (hasPlayer ? 20 : 60)) {
-                await delay(250);
-                continue;
+            else {
+                // In the tray, 60 nominal 250 ms ticks can take a full minute.
+                waitingSince ??= Date.now();
+                if (Date.now() - waitingSince < (hasPlayer ? 5000 : 15000)) {
+                    state = "starting";
+                    await delay(250);
+                    continue;
+                }
             }
             let pause = 500;
             try {
@@ -110,6 +119,7 @@
                 });
                 if (response.status === 200) {
                     const { requestId, trackId, observe } = await response.json();
+                    state = "connected";
                     if (observe === true) {
                         try { await reportPlaying(api, true); } catch { /* Player is changing. */ }
                     } else if (typeof requestId === "string" && /^[a-f0-9]{32}$/.test(requestId) && validTrack(trackId)) {
@@ -119,11 +129,14 @@
                         await report(requestId, outcome);
                     }
                 } else if (response.status === 204) {
+                    state = "connected";
                     try { await reportPlaying(api); } catch { /* Retry metadata on the next idle poll. */ }
                 } else {
+                    state = response.status === 403 ? "rejected" : "http-error";
                     pause = 3000;
                 }
             } catch {
+                state = "unreachable";
                 pause = 3000;
             }
             await delay(pause);

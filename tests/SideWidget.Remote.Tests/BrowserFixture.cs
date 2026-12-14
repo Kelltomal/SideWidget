@@ -1,4 +1,6 @@
 using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text.Json;
 using SideWidget.Remote;
 
@@ -26,7 +28,17 @@ static class BrowserFixture
         }
         var history = new MusicHistory(directory);
         var shared = new RemotePlaybackSession(history);
-        Task Dispatch(RemoteCommand request)
+        // Never contact the installed player's port, key or profile.
+        using var socket = new TcpListener(IPAddress.Loopback, 0);
+        socket.Start();
+        var addonPort = ((IPEndPoint)socket.LocalEndpoint).Port;
+        socket.Stop();
+        var addonKey = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+        var keyFile = Path.Combine(directory, "fixture.key");
+        File.WriteAllText(keyFile, addonKey);
+        using var nextMusic = new SideWidget.App.NextMusicBridge(keyFile, addonPort, new MusicHistory(Path.Combine(directory,"player")));
+        var useNextMusic = false;
+        async Task Dispatch(RemoteCommand request)
         {
             if (request.Command == "select") selected = request.Id;
             if (request.Command == "pause") playing = false;
@@ -35,13 +47,13 @@ static class BrowserFixture
             if (request.Command == "track")
             {
                 if (idle && request.Id is not null) throw new RemoteFault("Unexpected stale player ID");
+                if (useNextMusic) await nextMusic.Play(request.TrackUrl!, request.StillAuthorized!);
                 idle = false;
                 playing = true;
             }
             if (request.Command == "mute") muted = request.Muted!.Value;
             if (request.Command == "seek") position = request.PositionSeconds!.Value;
             if (request.Command == "volume") volume = request.Volume!.Value;
-            return Task.CompletedTask;
         }
         await using var host = new RemoteServer(access, new("fixture", "Loopback fixture", IPAddress.Loopback, IPAddress.Parse("255.0.0.0")),
             new(Port: 47841), Path.Combine(projectRoot, "src/SideWidget.Web/dist"),
@@ -59,6 +71,14 @@ static class BrowserFixture
         {
             var action = await Console.In.ReadLineAsync();
             if (action is null or "stop") break;
+            if (action == "next-music")
+            {
+                nextMusic.Listen();
+                useNextMusic = true;
+                Console.WriteLine(JsonSerializer.Serialize(new { addonKey, addonPort }));
+                continue;
+            }
+            if (action == "standard-player") useNextMusic = false;
             var info = JsonSerializer.SerializeToElement(access.Info(), new JsonSerializerOptions(JsonSerializerDefaults.Web));
             if (action == "idle") idle = true;
             if (action == "add-local")

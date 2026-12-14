@@ -2,6 +2,18 @@ import {parseTrack} from './playback.mjs';
 
 export const lanOriginKey = 'lanOrigin';
 
+// Older hosts report the same timeout for an unloaded add-on and a stale key.
+// Keep specific server errors intact and never resend a playback request.
+export function playbackError(message) {
+  return message === 'Дополнение SideWidget не ответило. Проверьте, что Next Music запущен и дополнение загружено.'
+    ? 'На ПК с музыкой обновите дополнение Next Music в SideWidget. Выйдите из Next Music через трей и откройте его снова.'
+    : message;
+}
+
+export function playbackQueue(queue) {
+  return queue?.error ? {...queue,error:playbackError(queue.error)} : queue;
+}
+
 export function parseLanAddress(input) {
   let url;
   try { url = new URL(input); } catch { return null; }
@@ -110,7 +122,7 @@ export async function requestRemote(browser, address, command = null, canOpen = 
   });
   const result = response?.result;
   if (!result?.ok) {
-    const error = Error(result?.message || 'Нет ответа пульта.');
+    const error = Error(playbackError(result?.message) || 'Нет ответа пульта.');
     error.revoked = !!result?.revoked;
     throw error;
   }
@@ -204,7 +216,7 @@ export function remotePlayer(snapshot) {
     playing:track?.playing, duration:track?.durationSeconds, position:track?.positionSeconds,
     volume:level?.volume, muted:level?.muted, limit:audio.volumeLimit ?? 1,
     token:track?.id, choices, tracks, library, legacyLibrary:permissions?.library === undefined,
-    queue:tracks ? snapshot.queue : undefined, history:library ? snapshot.history : undefined,
+    queue:tracks ? playbackQueue(snapshot.queue) : undefined, history:library ? snapshot.history : undefined,
     needsChoice:playing.length > 1 && !track, connected:true, playback,
     capabilities:{
       play:playback && track?.canPlay, pause:playback && track?.canPause,

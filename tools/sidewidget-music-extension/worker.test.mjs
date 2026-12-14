@@ -6,6 +6,7 @@ import {readPlayer} from './browser-player.mjs';
 import {lanOriginKey, remoteTrackTarget} from './lan-player.mjs';
 
 const track = 'https://music.yandex.ru/album/123/track/456';
+const legacyNextTimeout = 'Дополнение SideWidget не ответило. Проверьте, что Next Music запущен и дополнение загружено.';
 globalThis.MouseEvent ??= Event;
 
 test('registers track actions for the page and link contexts without duplicates', () => {
@@ -507,6 +508,11 @@ test('popup queries native queue without a LAN link and correlates state separat
     assert.equal(current.library,true);
     assert.deepEqual(current.history.entries,[]);
     assert.equal(current.available,false);
+    const play=invoke({type:'library-command',body:{command:'queue.play',queueId:'first'}});
+    receive({type:'library-result',requestId:sent.at(-1).requestId,ok:false,message:legacyNextTimeout});
+    const failed=await play;
+    assert.equal(failed.ok,false);
+    assert.match(failed.message,/тре[яй]/i);
     const invalid=await invoke({type:'library-command',body:{command:'history.clear'}});
     assert.equal(invalid.ok,false);
     const unknown=invoke({type:'library-command',body:{command:'track',trackUrl:track}});
@@ -514,9 +520,26 @@ test('popup queries native queue without a LAN link and correlates state separat
     const failure=await unknown;
     assert.equal(failure.ok,false);
     assert.match(failure.message,/перед повтором/);
-    assert.equal(sent.length,4,'a lost native result must never resubmit a command');
+    assert.equal(sent.length,5,'a lost native result must never resubmit a command');
     assert.equal((await invoke(read)).state.library,false);
   } finally {globalThis.chrome=original;}
+});
+
+test('LAN queue keeps the failed item and explains how to reconnect older Next Music hosts without retrying',async()=>{
+  const {requestRemote,remotePlayer}=await import('./lan-player.mjs');
+  const address=new URL('http://192.168.10.2:47831/');
+  const queue={tracks:[{id:'first',url:track}],errorId:'first',error:legacyNextTimeout};
+  const snapshot={media:{sessions:[]},audio:{},permissions:{tracks:true},queue};
+  const state=remotePlayer(snapshot);
+  assert.deepEqual(state.queue.tracks,queue.tracks);
+  assert.equal(state.queue.errorId,'first');
+  assert.match(state.queue.error,/тре[яй]/i);
+  assert.equal(remotePlayer({...snapshot,queue:{...queue,error:'Доступ отозван'}}).queue.error,'Доступ отозван');
+  let attempts=0;
+  const browser={permissions:{contains:async()=>true},tabs:{query:async()=>[{id:1,url:address.href}]},
+    scripting:{executeScript:async()=>{attempts++;return [{result:{ok:false,message:legacyNextTimeout}}];}}};
+  await assert.rejects(requestRemote(browser,address,{command:'queue.play',queueId:'first'}),e=>e.message===state.queue.error);
+  assert.equal(attempts,1);
 });
 
 test('queue menu uses the paired LAN tab once and never resends a timed-out queue command',async()=>{

@@ -20,6 +20,7 @@ sealed class NextMusicBridge(string? keyPath = null, int port = 47832, MusicHist
     readonly CancellationTokenSource lifetime = new();
     Task<WebApplication>? server;
     volatile byte[] expectedKey = [];
+    long lastPoll, lastRejected;
     Playback? pending;
     volatile RemotePlayback? observed;
     long observeUntil;
@@ -48,6 +49,28 @@ sealed class NextMusicBridge(string? keyPath = null, int port = 47832, MusicHist
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
     }
 
+    // Called under gate. Keep the same identity across Play calls so an
+    // authenticated poll in flight is still valid when the command arrives.
+    void SetKey(string key)
+    {
+        var bytes = Encoding.ASCII.GetBytes(key);
+        if (expectedKey.AsSpan().SequenceEqual(bytes)) return;
+        expectedKey = bytes;
+        lastPoll = lastRejected = 0;
+        observed = null;
+    }
+
+    string ConnectionState()
+    {
+        lock (gate)
+        {
+            var now = Environment.TickCount64;
+            if (lastPoll != 0 && now - lastPoll < 6000) return "connected";
+            if (lastRejected != 0 && now - lastRejected < 12000) return "key-rejected";
+            return lastPoll == 0 ? "waiting" : "disconnected";
+        }
+    }
+
     // Receive tracks started directly in Next Music as soon as the add-on is connected.
     public void Listen()
     {
@@ -55,7 +78,7 @@ sealed class NextMusicBridge(string? keyPath = null, int port = 47832, MusicHist
         lock (gate)
         {
             if (disposed || pending is not null) return;
-            if (!expectedKey.AsSpan().SequenceEqual(Encoding.ASCII.GetBytes(key))) expectedKey = Encoding.ASCII.GetBytes(key);
+            SetKey(key);
             if (server is not { IsFaulted: false, IsCanceled: false }) server = Start(lifetime.Token);
         }
     }
@@ -74,7 +97,7 @@ sealed class NextMusicBridge(string? keyPath = null, int port = 47832, MusicHist
         {
             if (disposed || !allowed()) throw new RemoteFault("Доступ к пульту отозван или пульт выключен.");
             if (pending is not null) throw new RemoteFault("Предыдущий трек ещё запускается.");
-            expectedKey = Encoding.ASCII.GetBytes(key);
+            SetKey(key);
             pending = request;
             token = lifetime.Token;
             if (server is not { IsFaulted: false, IsCanceled: false }) server = Start(token);
@@ -106,8 +129,13 @@ sealed class NextMusicBridge(string? keyPath = null, int port = 47832, MusicHist
         {
             bool taken;
             lock (gate) taken = request.Taken;
-            throw new RemoteFault(taken ? "Next Music не подтвердил воспроизведение выбранного трека."
-                : "Дополнение SideWidget не ответило. Проверьте, что Next Music запущен и дополнение загружено.");
+            if (taken) throw new RemoteFault("Next Music не подтвердил воспроизведение выбранного трека.");
+            throw new RemoteFault(ConnectionState() switch
+            {
+                "key-rejected" => "Ключ дополнения Next Music не подходит. На ПК с музыкой обновите дополнение в SideWidget и перезапустите Next Music через выход из трея.",
+                "disconnected" => "Дополнение Next Music перестало запрашивать треки. На ПК с музыкой выйдите из Next Music через трей и откройте его снова.",
+                _ => "Next Music не запрашивает треки. На ПК с музыкой включите дополнения, подключите Next Music в SideWidget и перезапустите плеер через выход из трея."
+            });
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -172,18 +200,30 @@ sealed class NextMusicBridge(string? keyPath = null, int port = 47832, MusicHist
 
         var supplied = request.Headers[KeyHeader].ToString();
         var expected = expectedKey;
+        var poll = HttpMethods.IsGet(request.Method) && request.Path == "/next";
         if (supplied.Length != 64 || !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(supplied), expected))
         {
+            if (poll && supplied.Length == 64 && supplied.All(Uri.IsHexDigit))
+                lock (gate) if (ReferenceEquals(expected, expectedKey)) lastRejected = Environment.TickCount64;
             response.StatusCode = StatusCodes.Status403Forbidden;
             return;
         }
 
-        if (HttpMethods.IsGet(request.Method) && request.Path == "/next")
+        if (HttpMethods.IsGet(request.Method) && request.Path == "/status")
+        {
+            await response.WriteAsJsonAsync(new { state = ConnectionState() }, context.RequestAborted);
+            return;
+        }
+
+        if (poll)
         {
             Playback? work;
             lock (gate)
             {
-                work = ReferenceEquals(expected, expectedKey) && pending is { Taken: false } candidate &&
+                if (!ReferenceEquals(expected, expectedKey)) { response.StatusCode = StatusCodes.Status403Forbidden; return; }
+                lastPoll = Environment.TickCount64;
+                lastRejected = 0;
+                work = pending is { Taken: false } candidate &&
                     candidate.Allowed() ? candidate : null;
                 if (work is not null) work.Taken = true;
             }

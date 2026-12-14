@@ -120,6 +120,7 @@ sealed partial class Controller
         }
         catch (Exception error) when (error is IOException or JsonException or RemoteFault or UnauthorizedAccessException)
         { phoneRemoteError = "Настройки пульта недоступны. Данные сохранены; проверьте папку phone-remote. Тип: " + error.GetType().Name; }
+        NextMusicSetup.Default.RefreshBundledAddon();
         try { desktopState.YandexMusic.Listen(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
