@@ -109,7 +109,23 @@
                 position: player?.progress?.position ?? api.getAudioTime?.() ?? null,
                 duration: typeof track?.durationMs === "number" ? track.durationMs / 1000 : null, rate: player?.speed ?? 1 });
             const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(payload));
-            if (revision === version) input.value = btoa(String.fromCharCode(...new Uint8Array(signature))) + payload;
+            if (revision !== version) return;
+            input.value = btoa(String.fromCharCode(...new Uint8Array(signature))) + payload;
+
+        }
+        // Minimized Chromium defers accessibility updates. Send only a short
+        // authenticated receipt in the native caption, never the key or payload.
+        let restoreCaption;
+        async function confirmHidden(requestId, outcome) {
+            const digest = await crypto.subtle.sign("HMAC", key,
+                encoder.encode("receipt:" + nonce + ":" + requestId + ":" + outcome));
+            const caption = "Next Music · " + btoa(String.fromCharCode(...new Uint8Array(digest, 0, 12)));
+            restoreCaption?.();
+            const original = document.title;
+            document.title = caption;
+            const restore = () => { if (document.title === caption) document.title = original; };
+            restoreCaption = restore;
+            setTimeout(restore, 1200);
         }
         input.oninput = async event => {
             if (!event.isTrusted || busy) return;
@@ -119,15 +135,20 @@
             try {
                 const mac = Uint8Array.from(atob(raw.slice(0,44)), c => c.charCodeAt(0));
                 if (!await crypto.subtle.verify("HMAC", key, mac, encoder.encode(body))) return;
-                const {requestId, command, time, target} = JSON.parse(body);
+                const {requestId, command, time, target, minimized} = JSON.parse(body);
                 if (busy || target !== nonce || Math.abs(Date.now()-time)>3000 ||
                     !/^[a-f0-9]{32}$/.test(requestId) || requestId === receipt.requestId) return;
+                if (command === "read") { restoreCaption?.(); await publish(); return; }
                 busy = true;
                 receipt = {requestId, outcome:"not-confirmed"};
                 try {
                     const action = validTrack(command) ? play(command) : control(api, command);
                     receipt.outcome = await Promise.race([action,delay(10000).then(()=>"not-confirmed")]);
-                } finally { busy = false; await publish(); }
+                } finally {
+                    busy = false;
+                    if (minimized) await confirmHidden(requestId, receipt.outcome);
+                    await publish();
+                }
             } catch { /* Ignore malformed messages and keep reporting the player. */ }
         };
         const refresh = () => { if (!busy) publish().catch(()=>{}); };

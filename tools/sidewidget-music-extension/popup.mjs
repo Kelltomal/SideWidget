@@ -1,9 +1,9 @@
 import {createLibrary} from './popup-library.mjs';
 import {parseTrack} from './playback.mjs';
-import {installOpticalButtons} from './optical-buttons.mjs';
 import {findRemoteTab, hostPermission, openRemoteAddress, requestRemote, remotePlayer, lanOriginKey, parseLanAddress, remoteTrackTarget} from './lan-player.mjs';
 
-installOpticalButtons();
+// An unpacked checkout can lack the optional presentation assets.
+void import('./optical-buttons.mjs').then(module => module.installOpticalButtons()).catch(() => {});
 
 const byId = id => document.getElementById(id);
 const seek = byId('seek');

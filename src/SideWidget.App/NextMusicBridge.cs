@@ -26,6 +26,7 @@ sealed partial class NextMusicBridge(string? keyPath = null, int port = 47832, M
     long observeUntil, lastFastPoll;
     TaskCompletionSource changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    Func<string, Func<bool>, Task<bool>>? nativeControl = null;
     partial void StartWindowsPlayer();
     partial void NotifyWindowsPlayer();
 
@@ -101,6 +102,7 @@ sealed partial class NextMusicBridge(string? keyPath = null, int port = 47832, M
     public async Task<bool> Control(string command, Func<bool> allowed)
     {
         if (command is not ("play" or "pause" or "previous" or "next")) return false;
+        if (nativeControl is { } control && await control(command, allowed)) return true;
         var request = new Playback(Guid.NewGuid().ToString("N"), null, allowed, command);
         lock (gate)
         {
