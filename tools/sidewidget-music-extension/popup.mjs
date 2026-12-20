@@ -69,7 +69,7 @@ function renderRemote() {
   queueOnPc.querySelector('span').textContent = submitLabel;
   queueOnPc.setAttribute('aria-label',submitLabel);
   queueOnPc.title = !remote && queueEnabled ? 'Добавить в очередь SideWidget на этом ПК' : submitLabel;
-  const launch = remote ? 'Включить сейчас на ПК' : 'Включить в этом браузере';
+  const launch = state.nextMusic ? 'Включить в Next Music' : remote ? 'Включить сейчас на ПК' : 'Включить в этом браузере';
   byId('send-track').title = launch;
   byId('send-track').setAttribute('aria-label',launch);
   byId('current-track').hidden = !currentTrack || !!trackField.value;

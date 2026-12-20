@@ -253,3 +253,31 @@ test('fast channel sleeps on the host, checks the queue once and retries only re
   assert.deepEqual(calls,['pause','resume','next','prev']);
   assert.deepEqual(receipts,[...Array(5).fill('accepted'),'not-confirmed']);
 });
+
+test('when localhost is blocked, Windows controls accept only signed messages for this player', async()=>{
+  const {webcrypto}=await import('node:crypto');
+  const {createHmac}=await import('node:crypto');
+  let violation,field,pauses=0;
+  const api={getState:()=>({status:'playing'}),getCurrentTrack:()=>({id:'42',title:'Music'}),
+    playTrackById(){throw Error('unexpected track');},pause(){pauses++;}};
+  const document={body:{append(e){field=e;}},createElement(){return {style:{},setAttribute(){}};},
+    addEventListener(name,fn){if(name==='securitypolicyviolation')violation=fn;}};
+  const window={nextmusicApi:api};
+  runInNewContext(addon,{location:{origin:'https://music.yandex.ru'},window,document,crypto:webcrypto,
+    TextEncoder,atob,btoa,AbortSignal,setInterval(){},setTimeout(fn,ms){if(ms===500)queueMicrotask(fn);},
+    fetch:async url=>{violation({blockedURI:url,disposition:'enforce',effectiveDirective:'connect-src'});throw Error('blocked');}});
+  for(let i=0;i<100 && !field?.value;i++)await new Promise(r=>setTimeout(r,10));
+  const sign=body=>createHmac('sha256','__SIDEWIDGET_KEY__').update(body).digest('base64');
+  assert.equal(field.value.slice(0,44),sign(field.value.slice(44)));
+  const {nonce}=JSON.parse(field.value.slice(44));
+  const body=JSON.stringify({requestId:'a'.repeat(32),command:'pause',target:nonce,time:Date.now()});
+  field.value=sign('bad')+body;
+  await field.oninput({isTrusted:true});
+  assert.equal(pauses,0);
+  field.value=sign(body)+body;
+  await field.oninput({isTrusted:true});
+  assert.equal(JSON.parse(field.value.slice(44)).outcome,'accepted');
+  field.value=sign(body)+body;
+  await field.oninput({isTrusted:true});
+  assert.equal(pauses,1);
+});

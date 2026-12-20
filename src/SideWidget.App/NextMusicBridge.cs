@@ -10,7 +10,7 @@ using SideWidget.Remote;
 
 namespace SideWidget.App;
 
-sealed class NextMusicBridge(string? keyPath = null, int port = 47832, MusicHistory? history = null, Action? playing = null) : IDisposable
+sealed partial class NextMusicBridge(string? keyPath = null, int port = 47832, MusicHistory? history = null, Action? playing = null) : IDisposable
 {
     const string Origin = "https://music.yandex.ru";
     const string KeyHeader = "X-SideWidget-Next-Music";
@@ -26,8 +26,12 @@ sealed class NextMusicBridge(string? keyPath = null, int port = 47832, MusicHist
     long observeUntil, lastFastPoll;
     TaskCompletionSource changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    partial void StartWindowsPlayer();
+    partial void NotifyWindowsPlayer();
+
     void Wake()
     {
+        NotifyWindowsPlayer();
         if (!changed.Task.IsCompleted) changed.TrySetResult();
     }
 
@@ -196,6 +200,7 @@ sealed class NextMusicBridge(string? keyPath = null, int port = 47832, MusicHist
 
     async Task<WebApplication> Start(CancellationToken token)
     {
+        if (keyPath is null) StartWindowsPlayer();
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [] });
         builder.Logging.ClearProviders();
         builder.WebHost.UseKestrel(options =>

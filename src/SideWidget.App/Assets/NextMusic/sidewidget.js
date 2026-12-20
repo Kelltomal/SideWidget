@@ -82,6 +82,74 @@
         if (playing && (response.status === 204 || response.status === 404)) lastPlaying = key;
     }
 
+    // Some Next Music releases disallow localhost requests in the music page.
+    // Offer the same four controls and track IDs to Windows UI Automation.
+    async function windowsPlayer(api) {
+        const encoder = new TextEncoder();
+        const key = await crypto.subtle.importKey("raw", encoder.encode(headers["X-SideWidget-Next-Music"]),
+            { name: "HMAC", hash: "SHA-256" }, false, ["verify", "sign"]);
+        const input = document.createElement("input");
+        input.id = "sidewidget-next-transport";
+        input.setAttribute("aria-label", "SideWidget Next Music");
+        input.tabIndex = -1;
+        input.autocomplete = "off";
+        input.style.cssText = "position:fixed;bottom:0;left:0;width:1px;height:1px;opacity:0.01;pointer-events:none";
+        document.body.append(input);
+        let receipt = {}, busy = false, revision = 0;
+        const nonce = crypto.randomUUID();
+        async function publish() {
+            const version = ++revision;
+            const track = api.getCurrentTrack();
+            const player = api.getState();
+            const payload = JSON.stringify({ nonce, ...receipt, time: Date.now(),
+                trackId: [track?.id, track?.realId].map(String).find(validTrack),
+                title: String(track?.title ?? "").slice(0,240),
+                artist: Array.isArray(track?.artists) ? track.artists.map(a => typeof a === "string" ? a : a?.name).join(", ").slice(0,240) : "",
+                playing: player?.status === "playing", stopped: ["stopped","ended"].includes(player?.status),
+                position: player?.progress?.position ?? api.getAudioTime?.() ?? null,
+                duration: typeof track?.durationMs === "number" ? track.durationMs / 1000 : null, rate: player?.speed ?? 1 });
+            const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(payload));
+            if (revision === version) input.value = btoa(String.fromCharCode(...new Uint8Array(signature))) + payload;
+        }
+        input.oninput = async event => {
+            if (!event.isTrusted || busy) return;
+            const raw = input.value;
+            if (raw.length > 512 || raw.length < 45) return;
+            const body = raw.slice(44);
+            try {
+                const mac = Uint8Array.from(atob(raw.slice(0,44)), c => c.charCodeAt(0));
+                if (!await crypto.subtle.verify("HMAC", key, mac, encoder.encode(body))) return;
+                const {requestId, command, time, target} = JSON.parse(body);
+                if (busy || target !== nonce || Math.abs(Date.now()-time)>3000 ||
+                    !/^[a-f0-9]{32}$/.test(requestId) || requestId === receipt.requestId) return;
+                busy = true;
+                receipt = {requestId, outcome:"not-confirmed"};
+                try {
+                    const action = validTrack(command) ? play(command) : control(api, command);
+                    receipt.outcome = await Promise.race([action,delay(10000).then(()=>"not-confirmed")]);
+                } finally { busy = false; await publish(); }
+            } catch { /* Ignore malformed messages and keep reporting the player. */ }
+        };
+        const refresh = () => { if (!busy) publish().catch(()=>{}); };
+        api.onStatusChange?.(refresh);
+        api.onTrackChange?.(refresh);
+        setInterval(refresh, 2000);
+        refresh();
+        state = "windows";
+    }
+
+    async function control(api, command) {
+        const method = new Map([["play","resume"],["pause","pause"],["next","next"],["previous","prev"]]).get(command);
+        if (!method || typeof api[method] !== "function") return "not-confirmed";
+        return await api[method]() === false ? "not-confirmed" : "accepted";
+    }
+
+    let blocked = false;
+    if (typeof document !== "undefined") document.addEventListener("securitypolicyviolation", event => {
+        if (event.disposition === "enforce" && event.effectiveDirective === "connect-src" &&
+            event.blockedURI.startsWith(endpoint + "/")) blocked = true;
+    });
+
     async function run() {
         // Leave the request on the host while the page and its player are starting.
         // The host checks authorization again when the add-on takes the request.
@@ -113,6 +181,10 @@
                     continue;
                 }
             }
+            if (blocked && document.body) {
+                await windowsPlayer(api);
+                return;
+            }
             initialized = api;
             let pause = 500;
             try {
@@ -135,13 +207,7 @@
                         let outcome = "not-confirmed";
                         try {
                             if (command) {
-                                const method = new Map([["play", "resume"], ["pause", "pause"],
-                                    ["next", "next"], ["previous", "prev"]]).get(command);
-                                if (method && typeof api[method] === "function") {
-                                    const accepted = Promise.resolve(api[method]()).then(value =>
-                                        value === false ? "not-confirmed" : "accepted");
-                                    outcome = await Promise.race([accepted, delay(2500).then(() => "not-confirmed")]);
-                                }
+                                outcome = await Promise.race([control(api,command), delay(2500).then(() => "not-confirmed")]);
                             } else {
                                 outcome = await Promise.race([play(trackId), delay(10000).then(() => "not-confirmed")]);
                             }
