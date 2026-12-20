@@ -19,9 +19,9 @@ async function requestLibrary(body, historyVersion = '') {
   const requestId = crypto.randomUUID();
   let payload;
   if (body) {
-    if (!['queue.add','queue.move','queue.play','queue.remove','track'].includes(body.command))
+    if (!['play','pause','previous','next'].includes(body.nextControl) && !['queue.add','queue.move','queue.play','queue.remove','track'].includes(body.command))
       throw Error('Команда недоступна в очереди.');
-    payload = {...body,requestId};
+    payload = body.nextControl ? {nextControl:body.nextControl,requestId} : {...body,requestId};
     if (payload.trackUrl) payload.trackUrl = parseTrack(payload.trackUrl);
   }
   return new Promise((resolve,reject) => {
@@ -31,7 +31,7 @@ async function requestLibrary(body, historyVersion = '') {
       if (response?.ok) resolve(response.state);
       else reject(Error(playbackError(response?.message) || (body ? 'Нет ответа ПК. Проверьте результат перед повтором.' : 'Нет связи с очередью SideWidget.')));
     };
-    const timer = setTimeout(finish, body && ['track','queue.play'].includes(body.command) ? 50000 : 4000);
+    const timer = setTimeout(finish, body?.nextControl ? 6000 : body && ['track','queue.play'].includes(body.command) ? 50000 : 4000);
     libraryRequests.set(requestId,{port,finish});
     try { port.postMessage({type:'library-request',requestId,body:payload,historyVersion}); }
     catch { finish(); }
@@ -39,10 +39,13 @@ async function requestLibrary(body, historyVersion = '') {
 }
 
 async function popupState(historyVersion) {
-  const [player,library] = await Promise.all([
-    readPlayer(chrome),
-    libraryPort ? requestLibrary(undefined,historyVersion).catch(error=>({libraryError:error.message})) : undefined
-  ]);
+  const library = libraryPort ? await requestLibrary(undefined,historyVersion)
+    .catch(error=>({libraryError:error.message})) : undefined;
+  const next = library?.nextMusic;
+  const player = next ? {
+    ...next, available:next.connected, token:'next-music',
+    capabilities:{play:true,pause:true,next:true,previous:true}
+  } : await readPlayer(chrome);
   return {ok:true,state:{...player,...library,queue:playbackQueue(library?.queue),library:!!library?.queue}};
 }
 

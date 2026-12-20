@@ -115,7 +115,8 @@ sealed partial class Controller
                     return new(track.Id, source, track.Title, track.Artist, track.Playing, track.Position,
                         track.Duration, track.Rate, track.Timestamp, track.Stopped) { Album = track.Album };
                 }, desktopState.MusicHistory, media.QueueIsIdle, YandexTrack.ReadTitle)
-                { ConnectedBrowsers = desktopState.YandexMusic.ConnectedBrowsers };
+                { MusicBridge = desktopState.YandexMusic.NextPlayer, LastSource = () => desktopState.YandexMusic.LastSource,
+                    ConnectedBrowsers = desktopState.YandexMusic.ConnectedBrowsers };
             desktopState.YandexMusic.Library = phoneRemote.ExtensionLibrary;
         }
         catch (Exception error) when (error is IOException or JsonException or RemoteFault or UnauthorizedAccessException)

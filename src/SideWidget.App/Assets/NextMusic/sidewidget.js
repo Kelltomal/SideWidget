@@ -29,6 +29,7 @@
             return "not-ready";
         }
 
+        if (confirmed()) return "playing";
         for (let attempt = 0; attempt < 32; attempt++) {
             await delay(250);
             if (confirmed()) return "playing";
@@ -84,18 +85,19 @@
     async function run() {
         // Leave the request on the host while the page and its player are starting.
         // The host checks authorization again when the add-on takes the request.
-        let waitingSince = null;
+        let waitingSince = null, initialized, retry = 500;
         while (true) {
             const api = window.nextmusicApi;
             if (!api?.playTrackById || !api.getCurrentTrack || !api.getState) {
                 state = "api-unavailable";
                 waitingSince = null;
+                initialized = undefined;
                 await delay(250);
                 continue;
             }
             // An empty player can accept a track before it has a queue snapshot.
-            let ready = false, hasPlayer = false;
-            try {
+            let ready = initialized === api, hasPlayer = false;
+            if (!ready) try {
                 ready = !api.getQueueSnapshot || !!api.getQueueSnapshot();
                 hasPlayer = !!api.getState();
             } catch { /* The queue may still be initializing. */ }
@@ -105,28 +107,48 @@
             else {
                 // In the tray, 60 nominal 250 ms ticks can take a full minute.
                 waitingSince ??= Date.now();
-                if (Date.now() - waitingSince < (hasPlayer ? 5000 : 15000)) {
+                if (Date.now() - waitingSince < (hasPlayer ? 250 : 15000)) {
                     state = "starting";
                     await delay(250);
                     continue;
                 }
             }
+            initialized = api;
             let pause = 500;
             try {
                 const response = await fetch(endpoint + "/next", {
-                    headers, cache: "no-store", credentials: "omit", redirect: "error",
-                    signal: AbortSignal.timeout(3000)
+                    headers: { ...headers, Accept: "application/vnd.sidewidget.next-v2+json" }, cache: "no-store", credentials: "omit", redirect: "error",
+                    signal: AbortSignal.timeout(6500)
                 });
+                retry = 500;
                 if (response.status === 200) {
-                    const { requestId, trackId, observe } = await response.json();
+                    const { requestId, trackId, observe, command, idle, fast } = await response.json();
                     state = "connected";
+                    if (idle === true) {
+                        try { await reportPlaying(api); } catch { /* Retry on next heartbeat. */ }
+                        continue;
+                    }
                     if (observe === true) {
                         try { await reportPlaying(api, true); } catch { /* Player is changing. */ }
-                    } else if (typeof requestId === "string" && /^[a-f0-9]{32}$/.test(requestId) && validTrack(trackId)) {
+                        if (fast) continue;
+                    } else if (typeof requestId === "string" && /^[a-f0-9]{32}$/.test(requestId) && (validTrack(trackId) || command)) {
                         let outcome = "not-confirmed";
-                        try { outcome = await Promise.race([play(trackId), delay(10000).then(() => "not-confirmed")]); }
+                        try {
+                            if (command) {
+                                const method = new Map([["play", "resume"], ["pause", "pause"],
+                                    ["next", "next"], ["previous", "prev"]]).get(command);
+                                if (method && typeof api[method] === "function") {
+                                    const accepted = Promise.resolve(api[method]()).then(value =>
+                                        value === false ? "not-confirmed" : "accepted");
+                                    outcome = await Promise.race([accepted, delay(2500).then(() => "not-confirmed")]);
+                                }
+                            } else {
+                                outcome = await Promise.race([play(trackId), delay(10000).then(() => "not-confirmed")]);
+                            }
+                        }
                         catch { /* Report the unresolved request and keep accepting new tracks. */ }
                         await report(requestId, outcome);
+                        if (fast) continue;
                     }
                 } else if (response.status === 204) {
                     state = "connected";
@@ -137,7 +159,8 @@
                 }
             } catch {
                 state = "unreachable";
-                pause = 3000;
+                pause = retry;
+                retry = Math.min(8000, retry * 2);
             }
             await delay(pause);
         }

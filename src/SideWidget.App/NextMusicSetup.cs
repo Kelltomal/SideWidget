@@ -52,9 +52,10 @@ internal sealed class NextMusicSetup(string local, string roaming, string templa
             if (!current.Contains(key, StringComparison.Ordinal)) return;
             var original = current.Replace(key, marker, StringComparison.Ordinal).ReplaceLineEndings("\n");
             var hash = Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(original)));
-            // Release templates from v0.4.22/v0.4.23 and v0.4.24 respectively.
+            // Release templates from v0.4.22/v0.4.23 through v0.4.25.
             if (hash is not ("9a97f755e2e17597087a815b4577c2ea5ae63ad513f956e286bcae33bb8d09d3" or
-                "1cbe28e26837655c5ace7ae5173fb0d50a5351cd8eca31284e60d72ba00171e2")) return;
+                "1cbe28e26837655c5ace7ae5173fb0d50a5351cd8eca31284e60d72ba00171e2" or
+                "25852324b3d102bf725696dde5c4904fc95e37e032df3132fa4255a83451f1a2")) return;
             var script = File.ReadAllText(template);
             if (!script.Contains(marker, StringComparison.Ordinal) || script.ReplaceLineEndings("\n") == original) return;
             var temp = AddonPath + "." + Guid.NewGuid().ToString("N") + ".tmp";

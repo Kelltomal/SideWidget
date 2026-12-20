@@ -34,7 +34,7 @@ sealed class DesktopState : IDisposable
     {
         MusicHistory=new(directory);
         YandexMusic=new(directory, MusicHistory);
-        Media=new(YandexMusic.LastSource) { NextMusicPlaying=YandexMusic.RememberNextMusic, LastMusicSource=()=>YandexMusic.LastSource, QueueFallback=YandexMusic.ReadPlayback, History=MusicHistory };
+        Media=new(YandexMusic.LastSource) { CanControlNextMusic=()=>YandexMusic.CanControlNextMusic, NextMusicControl=YandexMusic.ControlNextMusic, NextMusicPlaying=YandexMusic.RememberNextMusic, LastMusicSource=()=>YandexMusic.LastSource, QueueFallback=YandexMusic.ReadPlayback, History=MusicHistory };
         Personal=new(directory);Launcher=new(Personal);Timer=new(Personal.Store);
         Codex=new(Personal.Store);
         Calendar=new(Personal.Store);

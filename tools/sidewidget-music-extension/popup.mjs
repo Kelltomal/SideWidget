@@ -116,6 +116,7 @@ function render() {
   const capabilities = available ? state.capabilities ?? {} : {};
   byId('connection').dataset.playing = String(Boolean(state.playing));
   byId('connection-text').textContent = state.loading ? 'Загрузка…'
+    : state.nextMusic ? (available ? 'Next Music' : 'Next Music не подключён')
     : remote && !state.connected ? 'Нет связи с ПК' : remote && !available ? 'Связь с ПК' : !available ? 'Вкладка не найдена' : state.playing ? 'Играет' : state.title ? 'На паузе' : 'Вкладка открыта';
   byId('title').textContent = state.title || (state.needsChoice ? 'Выберите проигрыватель' : state.loading ? 'Подключаемся к плееру' : 'Трек не выбран');
   const artist = byId('artist');
@@ -227,6 +228,7 @@ function command(action, value, target = state) {
     const field = {volume:'volume',mute:'muted',seek:'positionSeconds'}[action];
     return act({command:action,id:target.token,...(field ? {[field]:value} : {})});
   }
+  if (target.token === 'next-music') return act({command:'next.control',nextControl:action});
   return act({ type: 'player-command', tabId: target.tabId, token: target.token, action, value });
 }
 
@@ -259,7 +261,7 @@ mute.addEventListener('click', () => void command('mute', !state.muted));
 byId('link-form').addEventListener('submit', event => {
   event.preventDefault();
   const url = byId('track-url').value.trim();
-  void act(remote ? {command:'track',trackUrl:url,id:state.token} : {type:'player-track',url},true);
+  void act(remote || state.nextMusic ? {command:'track',trackUrl:url,...(remote ? {id:state.token} : {})} : {type:'player-track',url},true);
 });
 
 trackField.addEventListener('input',()=>{byId('current-track').hidden = !currentTrack || !!trackField.value;});

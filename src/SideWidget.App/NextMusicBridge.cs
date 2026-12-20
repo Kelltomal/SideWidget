@@ -23,17 +23,23 @@ sealed class NextMusicBridge(string? keyPath = null, int port = 47832, MusicHist
     long lastPoll, lastRejected;
     Playback? pending;
     volatile RemotePlayback? observed;
-    long observeUntil;
+    long observeUntil, lastFastPoll;
+    TaskCompletionSource changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    void Wake()
+    {
+        if (!changed.Task.IsCompleted) changed.TrySetResult();
+    }
 
     public RemotePlayback? ReadPlayback()
     {
         var now = Environment.TickCount64;
-        Interlocked.Exchange(ref observeUntil, now + 2500);
+        if (Interlocked.Exchange(ref observeUntil, now + 2500) <= now) lock (gate) Wake();
         return observed is { } sample && now - sample.Timestamp < 2500 ? sample : null;
     }
     bool disposed;
 
-    sealed record Playback(string RequestId, string TrackId, Func<bool> Allowed)
+    sealed record Playback(string RequestId, string? TrackId, Func<bool> Allowed, string? Command = null)
     {
         public readonly TaskCompletionSource<string> Result = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool Taken;
@@ -56,7 +62,7 @@ sealed class NextMusicBridge(string? keyPath = null, int port = 47832, MusicHist
         var bytes = Encoding.ASCII.GetBytes(key);
         if (expectedKey.AsSpan().SequenceEqual(bytes)) return;
         expectedKey = bytes;
-        lastPoll = lastRejected = 0;
+        lastFastPoll = lastPoll = lastRejected = 0;
         observed = null;
     }
 
@@ -83,6 +89,42 @@ sealed class NextMusicBridge(string? keyPath = null, int port = 47832, MusicHist
         }
     }
 
+    public bool CanControl
+    {
+        get { lock (gate) return !disposed && lastFastPoll != 0 && Environment.TickCount64 - lastFastPoll < 6000; }
+    }
+
+    public async Task<bool> Control(string command, Func<bool> allowed)
+    {
+        if (command is not ("play" or "pause" or "previous" or "next")) return false;
+        var request = new Playback(Guid.NewGuid().ToString("N"), null, allowed, command);
+        lock (gate)
+        {
+            if (!CanControl) return false;
+            if (!allowed()) throw new InvalidOperationException("Playback access revoked.");
+            if (pending != null) throw new InvalidOperationException("Next Music is busy.");
+            pending = request;
+            Wake();
+        }
+        try
+        {
+            var outcome = await request.Result.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            if (outcome != "accepted") throw new InvalidOperationException("Next Music rejected the command.");
+            return true;
+        }
+        catch (TimeoutException)
+        {
+            // Windows may only retry if no player claimed this command.
+            lock (gate)
+            {
+                if (request.Taken) throw new InvalidOperationException("Next Music did not confirm the command.");
+                pending = null;
+                return false;
+            }
+        }
+        finally { lock (gate) if (pending == request) pending = null; }
+    }
+
     public async Task Play(string normalizedUrl, Func<bool> allowed)
     {
         // The user can repair the add-on while the loopback server is running.
@@ -99,6 +141,7 @@ sealed class NextMusicBridge(string? keyPath = null, int port = 47832, MusicHist
             if (pending is not null) throw new RemoteFault("Предыдущий трек ещё запускается.");
             SetKey(key);
             pending = request;
+            Wake();
             token = lifetime.Token;
             if (server is not { IsFaulted: false, IsCanceled: false }) server = Start(token);
             starting = server;
@@ -217,6 +260,22 @@ sealed class NextMusicBridge(string? keyPath = null, int port = 47832, MusicHist
 
         if (poll)
         {
+            var fast = request.Headers.Accept.ToString() == "application/vnd.sidewidget.next-v2+json";
+            if (fast)
+            {
+                Task signal;
+                lock (gate)
+                {
+                    if (!ReferenceEquals(expected, expectedKey) || disposed) { response.StatusCode = 403; return; }
+                    lastFastPoll = lastPoll = Environment.TickCount64;
+                    if (changed.Task.IsCompleted) changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    signal = pending is { Taken: false } ? Task.CompletedTask : changed.Task;
+                }
+                var wait = Interlocked.Read(ref observeUntil) > Environment.TickCount64 ? 500 : 4000;
+                try { await signal.WaitAsync(TimeSpan.FromMilliseconds(wait), context.RequestAborted); }
+                catch (TimeoutException) { }
+                context.RequestAborted.ThrowIfCancellationRequested();
+            }
             Playback? work;
             lock (gate)
             {
@@ -224,12 +283,14 @@ sealed class NextMusicBridge(string? keyPath = null, int port = 47832, MusicHist
                 lastPoll = Environment.TickCount64;
                 lastRejected = 0;
                 work = pending is { Taken: false } candidate &&
-                    candidate.Allowed() ? candidate : null;
+                    (fast || candidate.Command is null) && candidate.Allowed() ? candidate : null;
                 if (work is not null) work.Taken = true;
             }
-            if (work is not null) await response.WriteAsJsonAsync(new { work.RequestId, work.TrackId }, context.RequestAborted);
+            if (work?.Command is not null) await response.WriteAsJsonAsync(new { work.RequestId, work.Command, fast }, context.RequestAborted);
+            else if (work is not null) await response.WriteAsJsonAsync(new { work.RequestId, work.TrackId, fast }, context.RequestAborted);
             else if (Interlocked.Read(ref observeUntil) > Environment.TickCount64)
-                await response.WriteAsJsonAsync(new { observe = true }, context.RequestAborted);
+                await response.WriteAsJsonAsync(new { observe = true, fast }, context.RequestAborted);
+            else if (fast) await response.WriteAsJsonAsync(new { idle = true }, context.RequestAborted);
             else response.StatusCode = StatusCodes.Status204NoContent;
             return;
         }
@@ -269,7 +330,7 @@ sealed class NextMusicBridge(string? keyPath = null, int port = 47832, MusicHist
                 if (result.ValueKind != JsonValueKind.Object || !result.TryGetProperty("requestId", out var id) ||
                     id.ValueKind != JsonValueKind.String || !result.TryGetProperty("outcome", out var outcomeElement) ||
                     outcomeElement.ValueKind != JsonValueKind.String ||
-                    outcomeElement.GetString() is not ("playing" or "not-ready" or "not-confirmed"))
+                    outcomeElement.GetString() is not ("accepted" or "playing" or "not-ready" or "not-confirmed"))
                 {
                     response.StatusCode = StatusCodes.Status400BadRequest;
                     return;
@@ -277,7 +338,8 @@ sealed class NextMusicBridge(string? keyPath = null, int port = 47832, MusicHist
 
                 bool matched;
                 lock (gate)
-                    matched = pending is { Taken: true } work && work.RequestId == id.GetString() &&
+                    matched = ReferenceEquals(expected, expectedKey) && pending is { Taken: true } work && work.RequestId == id.GetString() &&
+                        (work.Command is null ? outcomeElement.GetString() != "accepted" : outcomeElement.GetString() != "playing") &&
                         work.Result.TrySetResult(work.Allowed() ? outcomeElement.GetString()! : "revoked");
                 response.StatusCode = matched ? StatusCodes.Status204NoContent : StatusCodes.Status404NotFound;
             }
@@ -298,6 +360,8 @@ sealed class NextMusicBridge(string? keyPath = null, int port = 47832, MusicHist
         {
             if (disposed) return;
             disposed = true;
+            Wake();
+            pending?.Result.TrySetResult("revoked");
             lifetime.Cancel();
             stop = server;
         }

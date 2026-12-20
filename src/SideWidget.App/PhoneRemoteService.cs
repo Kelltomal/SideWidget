@@ -19,6 +19,17 @@ sealed class PhoneRemoteService : IDisposable
     readonly Func<RemoteAdapter, int, MusicRoom, Task<IAsyncDisposable>> advertise;
     readonly Func<Guid?, Task<object>> discover;
     readonly Func<string?, CancellationToken, Task<RemotePlayback?>>? readPlayback;
+    public Func<string?>? LastSource { get; init; }
+    public NextMusicBridge? MusicBridge { get; init; }
+    bool NextSelected
+    {
+        get
+        {
+            if (MusicBridge is null) return false;
+            var source = config.Room?.SourceId ?? LastSource?.Invoke();
+            return source is null ? MusicBridge.CanControl : MusicRoom.IsNextMusic(source);
+        }
+    }
     public Func<string[]> ConnectedBrowsers { get; init; } = () => [];
     readonly SemaphoreSlim gate = new(1, 1);
     readonly SemaphoreSlim setupGate = new(1, 1);
@@ -101,15 +112,36 @@ sealed class PhoneRemoteService : IDisposable
         if (message.TryGetProperty("body", out var body))
         {
             if (body.ValueKind != JsonValueKind.Object) throw new RemoteFault("Некорректная команда очереди.");
+            if (body.TryGetProperty("nextControl", out var control))
+            {
+                if (!NextSelected || control.GetString() is not ("play" or "pause" or "previous" or "next"))
+                    throw new RemoteFault("Выберите Next Music в SideWidget.");
+                var action = control.GetString()!;
+                var current = playback;
+                bool Active() => !disposed && current == playback && NextSelected;
+                return await current.RunPlayerCommand<object>(action, LastMusicPlayer.Next, async () =>
+                {
+                    if (!await MusicBridge!.Control(action, Active))
+                        throw new RemoteFault("Нет связи с дополнением Next Music.");
+                    return new { accepted = true };
+                });
+            }
             var request = RemoteServer.ParseCommand(body);
             if (request.Id is not null || request.Command is not ("track" or "queue.add" or "queue.play" or "queue.move" or "queue.remove"))
                 throw new RemoteFault("Команда недоступна в очереди.");
+            if (NextSelected && request.Command == "track")
+                request = request with { PlaybackSource = LastMusicPlayer.Next };
             await LocalTrack(request);
             return new { accepted = true };
         }
         var known = message.TryGetProperty("historyVersion", out var field) && field.ValueKind == JsonValueKind.String
             ? field.GetString() : null;
-        return new { queue = QueueState(), history = known is { Length: > 0 and <= 32 } ? history.Snapshot(known) : null };
+        var selected = NextSelected;
+        var connected = selected && MusicBridge!.CanControl;
+        var sample = connected ? MusicBridge!.ReadPlayback() : null;
+        var nextMusic = selected ? new { connected, sample?.Title, sample?.Artist, sample?.Playing,
+            sample?.Position, sample?.Duration } : null;
+        return new { nextMusic, queue = QueueState(), history = known is { Length: > 0 and <= 32 } ? history.Snapshot(known) : null };
     }
 
     public async Task<object> Info()

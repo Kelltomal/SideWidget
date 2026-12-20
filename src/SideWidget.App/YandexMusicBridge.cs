@@ -17,6 +17,7 @@ sealed class YandexMusicBridge : IDisposable
     readonly object pipeGate = new();
     readonly BrowserChannel chromium, vivaldi, edge;
     readonly NextMusicBridge nextMusic;
+    internal NextMusicBridge NextPlayer => nextMusic;
     readonly MusicHistory? history;
     readonly LastMusicPlayer lastPlayer;
     public Func<JsonElement, Task<object>>? Library { private get; set; }
@@ -60,6 +61,8 @@ sealed class YandexMusicBridge : IDisposable
                 .Select(channel => channel.Browser.ToString()).ToArray();
     }
 
+    public bool CanControlNextMusic => nextMusic.CanControl;
+    public Task<bool> ControlNextMusic(string command, Func<bool> allowed) => nextMusic.Control(command, allowed);
     public void ListenNextMusic() => nextMusic.Listen();
 
     public void Listen()
@@ -150,6 +153,7 @@ sealed class YandexMusicBridge : IDisposable
         try
         {
             var track = YandexTrack.Normalize(url);
+            if (string.IsNullOrEmpty(source) && nextMusic.CanControl) source = LastMusicPlayer.Next;
             if (channel is null && !NextMusicBridge.IsSource(source))
             {
                 lock (pipeGate)

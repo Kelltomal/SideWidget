@@ -508,6 +508,17 @@ test('popup queries native queue without a LAN link and correlates state separat
     assert.equal(current.library,true);
     assert.deepEqual(current.history.entries,[]);
     assert.equal(current.available,false);
+    const nextState=invoke(read);
+    receive({type:'library-result',requestId:sent.at(-1).requestId,ok:true,state:{
+      queue:{tracks:[]},nextMusic:{connected:true,playing:true,title:'Next song'}
+    }});
+    const next=(await nextState).state;
+    assert.equal(next.token,'next-music');
+    assert.equal(next.capabilities.pause,true);
+    const pause=invoke({type:'library-command',body:{command:'next.control',nextControl:'pause'}});
+    assert.equal(sent.at(-1).body.nextControl,'pause');
+    receive({type:'library-result',requestId:sent.at(-1).requestId,ok:true,state:{accepted:true}});
+    assert.deepEqual(await pause,{ok:true});
     const play=invoke({type:'library-command',body:{command:'queue.play',queueId:'first'}});
     receive({type:'library-result',requestId:sent.at(-1).requestId,ok:false,message:legacyNextTimeout});
     const failed=await play;
@@ -520,7 +531,7 @@ test('popup queries native queue without a LAN link and correlates state separat
     const failure=await unknown;
     assert.equal(failure.ok,false);
     assert.match(failure.message,/перед повтором/);
-    assert.equal(sent.length,5,'a lost native result must never resubmit a command');
+    assert.equal(sent.length,7,'a lost native result must never resubmit a command');
     assert.equal((await invoke(read)).state.library,false);
   } finally {globalThis.chrome=original;}
 });

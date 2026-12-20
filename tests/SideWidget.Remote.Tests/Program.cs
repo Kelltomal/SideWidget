@@ -136,6 +136,16 @@ using (var addon = new HttpClient(new HttpClientHandler { UseProxy = false }) { 
     var reply = await addon.PostAsJsonAsync("/result", new { requestId = work.GetProperty("requestId").GetString(), outcome = "playing" });
     Check(reply.IsSuccessStatusCode, "Next Music confirms matching request");
     await playback.WaitAsync(TimeSpan.FromSeconds(2));
+    Check(!await bridge.Control("pause", () => true), "legacy add-on uses Windows controls");
+    addon.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.sidewidget.next-v2+json");
+    var waiting = addon.GetFromJsonAsync<JsonElement>("/next");
+    for (var i = 0; i < 100 && !bridge.CanControl; i++) await Task.Delay(10);
+    var pauseCommand = bridge.Control("pause", () => true);
+    var pauseWork = await waiting.WaitAsync(TimeSpan.FromSeconds(2));
+    Check(pauseWork.GetProperty("command").GetString() == "pause", "control wakes idle add-on");
+    await addon.PostAsJsonAsync("/result", new { requestId = pauseWork.GetProperty("requestId").GetString(), outcome = "accepted" });
+    Check(await pauseCommand, "add-on accepted pause");
+    addon.DefaultRequestHeaders.Accept.Clear();
     File.WriteAllText(setup.KeyPath, "truncated");
     Check(!setup.Installed, "broken bridge key invalidates the displayed add-on status");
     setup.Connect();

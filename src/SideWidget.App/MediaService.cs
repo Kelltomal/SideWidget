@@ -21,6 +21,8 @@ public sealed class MediaService(string? rememberedSource = null) : IDisposable
     private readonly Dictionary<string, string?> appNames = new(StringComparer.Ordinal);
     private GlobalSystemMediaTransportControlsSessionManager? manager;
     private readonly PlaybackSelection selection = new(rememberedSource);
+    internal Func<bool>? CanControlNextMusic { get; set; }
+    internal Func<string, Func<bool>, Task<bool>>? NextMusicControl { get; set; }
     internal Action? NextMusicPlaying { get; set; }
     internal MusicHistory? History { get; set; }
     internal Func<string?>? LastMusicSource { get; set; }
@@ -206,6 +208,9 @@ public sealed class MediaService(string? rememberedSource = null) : IDisposable
             await Snapshot(); // Drop closed sessions before accepting commands.
             if (isAuthorized is not null && !isAuthorized()) throw new InvalidOperationException("Доступ к пульту отозван или пульт выключен.");
             if (!sessions.TryGetValue(id, out var session)) throw new InvalidOperationException("Медиасессия завершена. Обновите список источников.");
+            if (MusicRoom.IsNextMusic(session.SourceAppUserModelId) && NextMusicControl is not null &&
+                await NextMusicControl(command, isAuthorized ?? (() => true))) return await Snapshot();
+            if (isAuthorized is not null && !isAuthorized()) throw new InvalidOperationException("Playback access revoked.");
             var controls = session.GetPlaybackInfo().Controls;
             var operation = command switch
             {
@@ -271,11 +276,12 @@ public sealed class MediaService(string? rememberedSource = null) : IDisposable
                         appNames[id] = appName = MediaAudioProcess.GetDisplayName(source);
                     ObserveMusic(session, properties, playing);
                     players.Add(new(id, source, playing));
+                    var direct = MusicRoom.IsNextMusic(source) && CanControlNextMusic?.Invoke() == true;
                     result.Add(new { id, title = properties.Title, artist = properties.Artist, source, appName,
                         playing, positionSeconds = duration > 0 ? position : (double?)null,
                         durationSeconds = duration > 0 ? (double?)duration : null,
-                        canPlay = controls.IsPlayEnabled, canPause = controls.IsPauseEnabled,
-                        canPrevious = controls.IsPreviousEnabled, canNext = controls.IsNextEnabled,
+                        canPlay = direct || controls.IsPlayEnabled, canPause = direct || controls.IsPauseEnabled,
+                        canPrevious = direct || controls.IsPreviousEnabled, canNext = direct || controls.IsNextEnabled,
                         canSeek = controls.IsPlaybackPositionEnabled && duration > 0 && timeline.MaxSeekTime > timeline.MinSeekTime,
                         artwork = cover });
                 }

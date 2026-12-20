@@ -221,3 +221,35 @@ test('on-demand Next Music samples report a paused track in seconds without star
   });
   assert.deepEqual(sample,{trackId:'73',title:'Пауза',artist:'',playing:false,stopped:false,position:45.25,duration:147,rate:1});
 });
+
+test('fast channel sleeps on the host, checks the queue once and retries only receipts',async()=>{
+  const calls=[], receipts=[], commands=['pause','play','next','previous','unknown'];
+  let snapshots=0,index=0;
+  const api={
+    getQueueSnapshot(){snapshots++;return {};},
+    getCurrentTrack:()=>null,getState:()=>({status:'paused'}),
+    playTrackById(){calls.push('unexpected');}
+  };
+  for(const name of ['pause','resume','next','prev']) api[name]=()=>calls.push(name);
+  await new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(Error('missing control receipt')),1000);
+    runInNewContext(addon,{
+      location:{origin:'https://music.yandex.ru'},window:{nextmusicApi:api},AbortSignal,
+      setTimeout(wake,ms){if(ms===250)queueMicrotask(wake);},
+      async fetch(url,request){
+        if(url.endsWith('/next')){
+          assert.equal(request.headers.Accept,'application/vnd.sidewidget.next-v2+json');
+          if(index===commands.length){clearTimeout(timer);resolve();return new Promise(()=>{});}
+          const command=commands[index++];
+          return {status:200,json:async()=>({fast:true,requestId:String(index).repeat(32),command})};
+        }
+        receipts.push(JSON.parse(request.body).outcome);
+        if(receipts.length===3)throw Error('lost next receipt');
+        return {status:204};
+      }
+    });
+  });
+  assert.equal(snapshots,1);
+  assert.deepEqual(calls,['pause','resume','next','prev']);
+  assert.deepEqual(receipts,[...Array(5).fill('accepted'),'not-confirmed']);
+});
