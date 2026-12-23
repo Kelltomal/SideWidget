@@ -50,7 +50,6 @@ pre {white-space:pre-wrap;overflow-wrap:anywhere;margin:0;font-size:13px}
  --control-active:color-mix(in srgb,var(--selected) 90%,transparent);
  --tool-hover:var(--control-hover);
  background:color-mix(in srgb,var(--glass-color) calc(100% * var(--glass-opacity)),transparent);
- text-shadow:0 1px 2px var(--glass-ink);
 }
 :root[data-desktop=true][data-live-glass=true][data-theme=light] .app {
  --glass-edge:rgb(43 60 81 / 24%);
@@ -70,11 +69,10 @@ pre {white-space:pre-wrap;overflow-wrap:anywhere;margin:0;font-size:13px}
  --surface:var(--background);
  --field:var(--background);
  --panel-field:var(--background);
- text-shadow:none;
+ -webkit-text-stroke-width:0;
 }
 @media(forced-colors:active) {
  :root[data-desktop=true],:root[data-desktop=true] .app,:root[data-desktop=true][data-live-glass=true] .app {background:Canvas}
- .app {text-shadow:none}
  .app::after {display:none}
 }
 ::-webkit-scrollbar {width:7px}
@@ -446,12 +444,14 @@ html[data-motion-input=pointer] .notice {opacity:1;transition:opacity var(--moti
 }
 
 @media (forced-colors:none) {
- :root[data-live-glass=true] .app [data-backdrop-ink=dark] {--local-ink:#070a0d;--local-edge:rgb(255 255 255 / 18%)}
+ :root[data-live-glass=true] .app [data-backdrop-ink=dark] {--local-ink:#070a0d;--local-edge:rgb(255 255 255 / 85%)}
  :root[data-live-glass=true] .app [data-backdrop-ink=light] {--local-ink:#fff;--local-edge:rgb(0 0 0 / 65%)}
  :root[data-live-glass=true] .app [data-backdrop-ink] {
   color:var(--local-ink);
-  text-shadow:0 1px 2px var(--local-edge);
+ }
+ :root[data-desktop=true][data-live-glass=true][data-text-outline=true] :is(.app,.app [data-backdrop-ink]) {
+  -webkit-text-stroke:1.5px var(--local-edge,var(--glass-ink));
+  paint-order:stroke fill;
  }
  :root[data-live-glass=true] .app [data-backdrop-ink]::placeholder {color:var(--local-ink);opacity:1}
- :root[data-live-glass=true] .app [data-backdrop-ink]>svg {filter:drop-shadow(0 1px 1px var(--local-edge))}
 }

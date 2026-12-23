@@ -1,4 +1,4 @@
-import {CodexShortcut} from './CodexShortcut';
+import {AntigravityShortcut,CodexShortcut} from './CodexShortcut';
 import {useAppReorder} from './useAppReorder';
 import {t} from './i18n';
 import {useCallback,useEffect,useId,useLayoutEffect,useRef,useState,type CSSProperties,type KeyboardEvent,type ReactNode,type Ref} from 'react';
@@ -465,7 +465,7 @@ export function Search({expanded,inputRef,tools=[],apps=[],openTool}:{expanded:b
 
 export function FavoriteApps({state,setState,openApps,openCodex,active=true}:LocalProps&{openApps:()=>void;openCodex?:()=>void;active?:boolean}) {
  const {error,run}=useAction();const reorder=useAppReorder(state,setState);
- return <div className="favorite-apps"><div className="app-shortcuts">{openCodex&&state.settings.codexShortcut!==false&&<CodexShortcut open={openCodex} active={active}/>} {state.apps.map(app=><button {...reorder.handlers(app.id)} className={`app-shortcut${reorder.dragging===app.id?' is-dragging':''}`} key={app.id} onClick={()=>{if(!reorder.dragging)void run(()=>invoke('apps.launch',{id:app.id}));}} title={app.name}>{app.icon?<img src={app.icon} alt=""/>:<Icon name="apps" size={22}/>}<span>{app.name}</span></button>)}<button className="app-shortcut add-shortcut" onClick={openApps}><Icon name="plus" size={22}/><span>{state.apps.length?t("Все"):t("Добавить")}</span></button></div>{(error||reorder.error)&&<Notice error>{error||reorder.error}</Notice>}</div>;
+ return <div className="favorite-apps"><div className="app-shortcuts">{openCodex&&state.settings.codexShortcut!==false&&<><CodexShortcut open={openCodex} active={active}/><AntigravityShortcut open={openCodex} active={active}/></>} {state.apps.map(app=><button {...reorder.handlers(app.id)} className={`app-shortcut${reorder.dragging===app.id?' is-dragging':''}`} key={app.id} onClick={()=>{if(!reorder.dragging)void run(()=>invoke('apps.launch',{id:app.id}));}} title={app.name}>{app.icon?<img src={app.icon} alt=""/>:<Icon name="apps" size={22}/>}<span>{app.name}</span></button>)}<button className="app-shortcut add-shortcut" onClick={openApps}><Icon name="plus" size={22}/><span>{state.apps.length?t("Все"):t("Добавить")}</span></button></div>{(error||reorder.error)&&<Notice error>{error||reorder.error}</Notice>}</div>;
 }
 export function Apps({state,setState}:LocalProps) {
  const {error,busy,run}=useAction();const reorder=useAppReorder(state,setState);const [editing,setEditing]=useState('');const [name,setName]=useState('');

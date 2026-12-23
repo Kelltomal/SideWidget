@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace SideWidget.Core;
 
-public sealed record GlassAppearance(int Transparency=87, int Blur=17, int Refraction=0, int Dispersion=0, int Gloss=0, bool DistortImage=true, int FishEye=14)
+public sealed record GlassAppearance(int Transparency=87, int Blur=17, int Refraction=0, int Dispersion=0, int Gloss=0, bool DistortImage=true, int FishEye=14, bool TextOutline=true)
 {
     public static GlassAppearance Default { get; } = new();
 
@@ -20,7 +20,13 @@ public sealed record GlassAppearance(int Transparency=87, int Blur=17, int Refra
         ReadPercent(properties, "dispersion", Dispersion),
         ReadPercent(properties, "gloss", Gloss),
         ReadDistortImage(properties),
-        ReadPercent(properties, "fishEye", FishEye));
+        ReadPercent(properties, "fishEye", FishEye),
+        properties.TryGetProperty("textOutline", out var outline) ? outline.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            _ => throw new CommandFault("settings", "Обводка текста должна быть включена или выключена.")
+        } : TextOutline);
 
     bool ReadDistortImage(JsonElement properties)
     {

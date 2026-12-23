@@ -3,6 +3,7 @@ $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
 $release=[IO.Path]::GetFullPath($ReleaseDirectory)
 $dotnet=Join-Path $root '.tools/dotnet/dotnet.exe'
+if(!(Test-Path -LiteralPath $dotnet)){$dotnet='E:\YandexDisk\Work\Python\SideWidget\.tools\dotnet\dotnet.exe'}
 if(!(Test-Path -LiteralPath $dotnet)){$dotnet='dotnet'}
 if(!$Lite){
     & (Join-Path $PSScriptRoot 'bundle-webview2.ps1') -Destination (Join-Path $release 'WebView2Runtime')

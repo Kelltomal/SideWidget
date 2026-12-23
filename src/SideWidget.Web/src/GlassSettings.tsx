@@ -4,10 +4,11 @@ import {SettingsSlider} from './SettingsSlider';
 import type {Settings,Snapshot} from './types';
 import {invoke,nativeAvailable,Notice,useAction} from './ui';
 
-export const defaultGlass={transparency:87,blur:17,refraction:0,dispersion:0,gloss:0,distortImage:true,fishEye:14};
+export const defaultGlass={transparency:87,blur:17,refraction:0,dispersion:0,gloss:0,distortImage:true,fishEye:14,textOutline:true};
 type GlassChange=Partial<NonNullable<Settings['glass']>> & {enabled?:boolean};
 
 export function applyGlassStyles(glass:typeof defaultGlass) {
+ document.documentElement.dataset.textOutline=String(glass.textOutline);
  const style=document.documentElement.style;
  style.setProperty('--glass-transparency',String(glass.transparency));
  style.setProperty('--glass-refraction',String(glass.distortImage?0:glass.refraction/100));
@@ -80,6 +81,8 @@ export function GlassSettings({state,disabled,blurAvailable,opticalAvailable,onS
  return <div className="stack">
   <label className="checkbox"><input type="checkbox" checked={enabled} disabled={disabled||busy}
    onChange={event=>void save({enabled:event.target.checked})}/>{t('Эффект стекла')}</label>
+  <label className="checkbox"><input type="checkbox" checked={current.textOutline} disabled={disabled||busy||!enabled}
+   onChange={event=>void save({textOutline:event.target.checked})}/>{t('Обводка текста')}</label>
   <label className="checkbox"><input type="checkbox" checked={current.distortImage} disabled={disabled||busy||!enabled}
    onChange={event=>void save({distortImage:event.target.checked})}/>{t('Искажать изображение за панелью')}</label>
   {current.distortImage&&!opticalAvailable&&<small>{t('Искажение изображения недоступно.')}</small>}

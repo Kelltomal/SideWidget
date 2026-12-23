@@ -13,6 +13,7 @@ namespace SideWidget.App;
 
 public sealed partial class MainWindow
 {
+    uint panelBrowserProcessId;
     bool glassActive, glassBlurAvailable;
     LiveGlassMaterial? glassMaterial;
     RefractedBackdrop? refractedBackdrop;
@@ -201,7 +202,7 @@ public sealed partial class MainWindow
                 opticsSurface.Height = surfaceHeight;
                 opticsSurface.Margin = new Thickness(offset, 0, 0, 0);
             }
-            refractedBackdrop.Render(x, y, width, height, appearance, (float)scale, drawOptics);
+            refractedBackdrop.Render(panelBrowserProcessId, x, y, width, height, appearance, (float)scale, drawOptics);
         }
         catch (Exception error) when (error is COMException or ArgumentException or InvalidOperationException or
             UnauthorizedAccessException or NotSupportedException or System.ComponentModel.Win32Exception)

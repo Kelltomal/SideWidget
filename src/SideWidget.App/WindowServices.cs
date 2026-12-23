@@ -176,6 +176,7 @@ public sealed partial class MainWindow
             var environment=await CoreWebView2Environment.CreateWithOptionsAsync(BundledBrowser.Folder(),Path.Combine(controller.Store.DirectoryPath,"WebView2"),new CoreWebView2EnvironmentOptions());
             await web.EnsureCoreWebView2Async(environment);
             var core=web.CoreWebView2!;core.Settings.AreDevToolsEnabled=false;core.Settings.AreDefaultContextMenusEnabled=false;core.Settings.IsStatusBarEnabled=false;core.Settings.AreBrowserAcceleratorKeysEnabled=false;core.Settings.IsPasswordAutosaveEnabled=false;core.Settings.IsGeneralAutofillEnabled=false;
+            panelBrowserProcessId = core.BrowserProcessId;
             core.SetVirtualHostNameToFolderMapping("sidewidget.local",Path.Combine(AppContext.BaseDirectory,"Web"),CoreWebView2HostResourceAccessKind.DenyCors);
             
             core.NavigationStarting+=(_,e)=>{if(!e.Uri.StartsWith(Protocol.Origin+"/",StringComparison.Ordinal))e.Cancel=true;else controller.Ready=false;};

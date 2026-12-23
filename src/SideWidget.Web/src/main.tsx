@@ -120,7 +120,7 @@ export function App(){
  const glass={...defaultGlass,...state.settings.glass};
  useLayoutEffect(()=>{
   applyGlassStyles(glass);
- },[glass.transparency,glass.refraction,glass.gloss,glass.distortImage]);
+ },[glass.transparency,glass.refraction,glass.gloss,glass.distortImage,glass.textOutline]);
 
  const visibleTools=tools.filter(([id])=>!state.settings.disabled.includes(id));
  const pinnedTools=state.settings.disabled.includes('tools')?[]:(state.settings.pinnedTools??defaultPinnedTools)

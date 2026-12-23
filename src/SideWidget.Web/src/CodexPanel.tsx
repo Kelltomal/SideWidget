@@ -64,6 +64,68 @@ export function CodexPanel({shortcutEnabled=true,onShortcutChange}:{shortcutEnab
     <label className="codex-thread codex-limit-toggle"><input type="checkbox" checked={limitOn} disabled={busy||info.limitUsedThisBoot||(!limitOn&&(!info.limits.available||!info.limits.buckets.length))} onChange={e=>void action(e.target.checked?'codex.arm':'codex.cancel',e.target.checked?{mode:'limit'}:undefined)}/><span>{t('Выключить ПК при исчерпании лимита')}</span></label>
     <small>{info.limitUsedThisBoot?t('Уже использовано до следующей перезагрузки ПК.'):t('Один раз до перезагрузки ПК. При нулевом лимите — 60 секунд на отмену. Новый сценарий заменит предыдущее выключение.')}</small>
    </section>
+   <AntigravityLimitsSection/>
   </>}
  </div>;
+}
+
+type AntigravityGroup={name:string;weekly?:{remainingPercent:number|null;resetsAt?:string|null}|null;fiveHour?:{remainingPercent:number|null;resetsAt?:string|null}|null};
+type AntigravityState={available:boolean;checkedAt:string;source:'cli'|'file'|'manual'|'none';statusFilePath?:string|null;fileError?:string|null;fileUpdatedAt?:string|null;weekly?:{remainingPercent:number|null;resetsAt?:string|null}|null;fiveHour?:{remainingPercent:number|null;resetsAt?:string|null}|null;groups?:AntigravityGroup[]|null};
+function AntigravityLimitsSection(){
+ const [ag,setAg]=useState<AntigravityState>();
+ const [path,setPath]=useState('');
+ const [weekPct,setWeekPct]=useState('');
+ const [fivePct,setFivePct]=useState('');
+ const [busy,setBusy]=useState(false);
+ const [status,setStatus]=useState('');
+ const [err,setErr]=useState('');
+ const apply=(next:AntigravityState)=>{
+  setAg(next);
+  setPath(next.statusFilePath??'');
+  if(next.source!=='cli'){
+   setWeekPct(next.weekly?.remainingPercent==null?'':String(next.weekly.remainingPercent));
+   setFivePct(next.fiveHour?.remainingPercent==null?'':String(next.fiveHour.remainingPercent));
+  }
+ };
+ useEffect(()=>{
+  let alive=true;
+  void invoke<AntigravityState>('antigravity.get').then(next=>{if(alive&&next&&typeof next==='object'&&'source' in next)apply(next);}).catch(()=>{});
+  return()=>{alive=false;};
+ },[]);
+ async function run(work:()=>Promise<AntigravityState>,message:string){
+  setBusy(true);setErr('');setStatus('');
+  try{apply(await work());setStatus(message);}
+  catch(e){setErr(e instanceof Error?e.message:t('Не удалось выполнить действие. Повторите попытку.'));}
+  finally{setBusy(false);}
+ }
+ const parse=(raw:string)=>{const t=raw.trim().replace(',','.');if(!t)return null;const n=Number(t);return Number.isFinite(n)?n:Number.NaN;};
+ const fmt=(v:number|null|undefined)=>v==null?t('Неизвестно'):t('Осталось {percent}%',{percent:Math.round(Math.max(0,Math.min(100,v))*10)/10});
+ const resetLabel=(w:{remainingPercent:number|null;resetsAt?:string|null}|null|undefined)=>w?.resetsAt?t('Сброс: {time}',{time:dateLabel(w.resetsAt)}):w?.remainingPercent===100?t('Полный лимит'):t('Время сброса неизвестно');
+ const fallbackForms=<>
+  <form className="stack" onSubmit={e=>{e.preventDefault();void run(()=>invoke<AntigravityState>('antigravity.file',{path:path.trim()||null}),path.trim()?t('Путь к файлу сохранён.'):t('Путь к файлу очищен.'));}}>
+   <label>{t('JSON-файл статуса Antigravity')}<input type="text" value={path} maxLength={512} spellCheck={false} placeholder="C:\Users\...\antigravity-limits.json" onChange={e=>setPath(e.target.value)} disabled={busy}/></label>
+   <div className="actions"><button type="submit" disabled={busy}>{t('Сохранить путь')}</button>{ag?.statusFilePath&&<button type="button" disabled={busy} onClick={()=>void run(()=>invoke<AntigravityState>('antigravity.file',{path:null}),t('Путь к файлу очищен.'))}>{t('Отключить файл')}</button>}</div>
+  </form>
+  <form className="stack" onSubmit={e=>{e.preventDefault();const w=parse(weekPct);const f=parse(fivePct);if(Number.isNaN(w)||Number.isNaN(f))return;void run(()=>invoke<AntigravityState>('antigravity.save',{weeklyPercent:w,weeklyResetsAt:ag?.weekly?.resetsAt??null,fiveHourPercent:f,fiveHourResetsAt:ag?.fiveHour?.resetsAt??null}),t('Значения сохранены.'));}}>
+   <div className="form-row">
+    <label>{t('Неделя, остаток %')}<input type="number" min={0} max={100} step="0.1" value={weekPct} onChange={e=>setWeekPct(e.target.value)} disabled={busy}/></label>
+    <label>{t('5 часов, остаток %')}<input type="number" min={0} max={100} step="0.1" value={fivePct} onChange={e=>setFivePct(e.target.value)} disabled={busy}/></label>
+   </div>
+   <div className="actions"><button type="submit" className="primary" disabled={busy}>{t('Сохранить')}</button><button type="button" disabled={busy||ag?.source==='none'} onClick={()=>void run(()=>invoke<AntigravityState>('antigravity.clear'),t('Ручные значения очищены.'))}>{t('Очистить')}</button></div>
+  </form>
+ </>;
+ return <section className="panel codex-limits" aria-label={t('Лимиты Antigravity')}>
+  <div className="section-heading"><h2>{t('Лимиты Antigravity')}</h2><div className="actions"><small>{ag?.source==='cli'?'CLI':ag?.source==='file'?t('Файл'):ag?.source==='manual'?t('Вручную'):t('Не задано')}</small><button type="button" className="quiet" aria-label={t('Обновить лимиты Antigravity')} disabled={busy} onClick={()=>void run(()=>invoke<AntigravityState>('antigravity.refresh'),t('Лимиты обновлены.'))}>{t('Обновить')}</button></div></div>
+  {ag?.groups?.length?ag.groups.map(group=><div className="codex-bucket" key={group.name}><h3>{group.name}</h3>
+   <div className="codex-limit-window"><div><span>{t('Неделя')}</span><strong>{fmt(group.weekly?.remainingPercent)}</strong></div><small>{resetLabel(group.weekly)}</small></div>
+   <div className="codex-limit-window"><div><span>{t('5 часов')}</span><strong>{fmt(group.fiveHour?.remainingPercent)}</strong></div><small>{resetLabel(group.fiveHour)}</small></div>
+  </div>):<>
+   <div className="codex-limit-window"><div><span>{t('Неделя')}</span><strong>{fmt(ag?.weekly?.remainingPercent)}</strong></div><small>{resetLabel(ag?.weekly)}</small></div>
+   <div className="codex-limit-window"><div><span>{t('5 часов')}</span><strong>{fmt(ag?.fiveHour?.remainingPercent)}</strong></div><small>{resetLabel(ag?.fiveHour)}</small></div>
+  </>}
+  {ag?.fileError&&<Notice error>{t(ag.fileError)}</Notice>}
+  {err&&<Notice error>{t(err)}</Notice>}
+  {status&&<Notice>{t(status)}</Notice>}
+  {ag?.source==='cli'?<details className="stack"><summary>{t('Файл или ручной ввод')}</summary>{fallbackForms}</details>:fallbackForms}
+ </section>;
 }

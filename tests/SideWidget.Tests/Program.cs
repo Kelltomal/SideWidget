@@ -27,6 +27,7 @@ await CodexMonitorServiceChecks.Run();
 CodexReaderChecks.Run();
 CalendarChecks.Run();
 WebsiteMonitorChecks.Run();
+AntigravityLimitsChecks.Run();
 var count=0;
 void Check(bool v,string name){if(!v)throw new Exception(name);count++;}
 void Reject(Action action,string name){try{action();}catch(CommandFault){count++;return;}throw new Exception(name);}

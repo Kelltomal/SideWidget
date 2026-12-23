@@ -9,7 +9,7 @@ internal sealed class BackdropThumbnailSource : IDisposable
     const uint ToolWindowNoActivate = 0x08000080;
     readonly List<Thumbnail> thumbnails = [];
     readonly List<Rect> coverage = [];
-    (int X, int Y, int Width, int Height) lastBounds;
+    (int X, int Y, int Width, int Height, uint BrowserPid) lastBounds;
     long nextScan;
 
     public BackdropThumbnailSource()
@@ -22,9 +22,9 @@ internal sealed class BackdropThumbnailSource : IDisposable
     public nint Handle { get; }
     public IReadOnlyList<Rect> Coverage => coverage;
 
-    public bool Update(nint widget, int x, int y, int width, int height)
+    public bool Update(nint widget, uint panelBrowserProcessId, int x, int y, int width, int height)
     {
-        var bounds = (x, y, width, height);
+        var bounds = (x, y, width, height, panelBrowserProcessId);
         var now = Environment.TickCount64;
         if (bounds == lastBounds && now < nextScan) return false;
         nextScan = now + 120;
@@ -49,6 +49,11 @@ internal sealed class BackdropThumbnailSource : IDisposable
             var rectangle = new Rect(native.Left, native.Top, Math.Max(0, native.Right - native.Left),
                 Math.Max(0, native.Bottom - native.Top));
             if (!remaining.Any(area => Intersect(area, rectangle).Width > 0)) continue;
+            // WebView2 exposes the panel content as a separate, unowned top-level window.
+            // Skip it before occlusion so real windows underneath remain in the blur.
+            Native.GetWindowThreadProcessId(window, out var processId);
+            if (processId == Environment.ProcessId || (panelBrowserProcessId != 0 && processId == panelBrowserProcessId))
+                continue;
             targets.Add((window, rectangle));
             if ((Native.GetWindowLong(window, -20) & 0x80000) == 0)
                 remaining = remaining.SelectMany(area => Subtract(area, rectangle)).ToList();

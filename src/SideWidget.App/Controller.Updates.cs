@@ -65,8 +65,15 @@ sealed partial class Controller
     internal async Task<GitHubUpdateResult?> CheckStartupUpdate()
     {
         var update = await CheckUpdate();
-        return update.Status == GitHubUpdateStatus.Available &&
-            update.LatestVersion != Store.Read<string?>(SkippedUpdateKey, null) ? update : null;
+        if (update.Status != GitHubUpdateStatus.Available) return null;
+        if (Version.TryParse(update.LatestVersion, out var latest))
+        {
+            var current = currentAppVersion.Revision > 0
+                ? currentAppVersion
+                : new Version(currentAppVersion.Major, currentAppVersion.Minor, Math.Max(0, currentAppVersion.Build));
+            if (latest <= current) return null;
+        }
+        return update.LatestVersion != Store.Read<string?>(SkippedUpdateKey, null) ? update : null;
     }
 
     void SkipUpdate(string version)

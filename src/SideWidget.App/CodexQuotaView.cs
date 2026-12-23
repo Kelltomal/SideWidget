@@ -11,25 +11,29 @@ sealed class CodexQuotaView:Canvas
 {
     CodexQuotaIndicator? previous;
     bool? previousLight;
+    string previousLabel="Codex";
+    public string Label {get;set;}="Codex";
+    public bool UseTealAccent {get;set;}
     public CodexQuotaView(){Width=30;Height=30;IsHitTestVisible=false;VerticalAlignment=VerticalAlignment.Center;}
-    public static string Description(CodexQuotaIndicator quota)
+    public static string Description(CodexQuotaIndicator quota,string label="Codex")
     {
         string Value(double? value)=>value is null?DesktopLanguage.Text("Неизвестно"):DesktopLanguage.Text("Осталось {0}%",value);
-        return "Codex · "+DesktopLanguage.Text("Неделя")+": "+Value(quota.WeeklyRemaining)+" · "+
+        return label+" · "+DesktopLanguage.Text("Неделя")+": "+Value(quota.WeeklyRemaining)+" · "+
             DesktopLanguage.Text("5 часов")+": "+Value(quota.FiveHourRemaining);
     }
     public void Update(CodexQuotaIndicator? quota,bool light)
     {
-        if(previous==quota&&previousLight==light)return;
-        previous=quota;previousLight=light;Children.Clear();
+        if(previous==quota&&previousLight==light&&previousLabel==Label)return;
+        previous=quota;previousLight=light;previousLabel=Label;Children.Clear();
         if(quota is null)return;
         SolidColorBrush Brush(string hex)=>new(Windows.UI.Color.FromArgb(255,Convert.ToByte(hex[..2],16),Convert.ToByte(hex[2..4],16),Convert.ToByte(hex[4..],16)));
         var muted=Brush(light?"59636E":"A9B1BA");
+        var normalHex=UseTealAccent?(light?"1E6F78":"6FD1C6"):(light?"455D74":"B6C3D0");
         foreach(var (radius,remaining) in new[]{(13d,quota.WeeklyRemaining),(9d,quota.FiveHourRemaining)})
         {
             var track=new Ellipse{Width=radius*2,Height=radius*2,Stroke=Brush(light?"C9CED3":"30373D"),StrokeThickness=1.6};
             SetLeft(track,15-radius);SetTop(track,15-radius);Children.Add(track);
-            var stroke=remaining is null?muted:Brush(remaining<=15?(light?"A9392A":"FFC8C1"):(light?"455D74":"B6C3D0"));
+            var stroke=remaining is null?muted:Brush(remaining<=15?(light?"A9392A":"FFC8C1"):normalHex);
             if(remaining is null||remaining>=100)
             {
                 var ring=new Ellipse{Width=radius*2,Height=radius*2,Stroke=stroke,StrokeThickness=1.6};

@@ -34,11 +34,14 @@ public sealed partial class MainWindow
                 FocusTimer.Format(controller.PowerSchedule.Remaining(DateTimeOffset.Now)),"","running",0);
         var clockOnly=compactPanel.ClockOnly;
         var quota=controller.ReadCompactCodexQuota();
+        var agQuota=controller.ReadCompactAntigravityQuota();
         compactStrip.SetCodexQuota(quota);
+        compactStrip.SetAntigravityQuota(agQuota);
         if(clockOnly&&timer?.NeedsFullWidth!=true)
         {
             // A countdown can be longer than the HH:mm clock when it includes hours.
-            var clockWidth=Math.Min(bounds.Width,(int)Math.Round(((timer?.Value.Length>5?88:72)+(quota is null?0:38))*
+            var extraWidth=(quota is null?0:38)+(agQuota is null?0:36);
+            var clockWidth=Math.Min(bounds.Width,(int)Math.Round(((timer?.Value.Length>5?88:72)+extraWidth)*
                 Math.Max(1,settings.CompactClockFontSize/13d)*scale));
             bounds=new(bounds.Left+(bounds.Width-clockWidth)/2,clockWidth);
         }

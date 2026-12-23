@@ -13,6 +13,8 @@ sealed class DesktopState : IDisposable
     public SideWidget.Core.PowerSchedule PowerSchedule {get;}=new();
     public CodexMonitorService Codex {get;}
     public CodexDesktopPresence CodexPresence {get;}=new();
+    public AntigravityLimitsService Antigravity {get;}
+    public AntigravityDesktopPresence AntigravityPresence {get;}=new();
     public CalendarService Calendar {get;}
     public WebsiteMonitorService Websites {get;}
     public SemaphoreSlim PowerExecution {get;}=new(1,1);
@@ -37,6 +39,7 @@ sealed class DesktopState : IDisposable
         Media=new(YandexMusic.LastSource) { CanControlNextMusic=()=>YandexMusic.CanControlNextMusic, NextMusicControl=YandexMusic.ControlNextMusic, NextMusicPlaying=YandexMusic.RememberNextMusic, LastMusicSource=()=>YandexMusic.LastSource, QueueFallback=YandexMusic.ReadPlayback, History=MusicHistory };
         Personal=new(directory);Launcher=new(Personal);Timer=new(Personal.Store);
         Codex=new(Personal.Store);
+        Antigravity=new(Personal.Store);
         Calendar=new(Personal.Store);
         Websites=new(Personal.Store);
         Cleanup=new(Personal.Store,Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),path=>{

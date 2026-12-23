@@ -14,7 +14,7 @@ export type Settings = {
   accentColor?:string|null;
   tintColor?:string|null;
   glassEnabled?:boolean;
-  glass?:{transparency:number;blur:number;refraction:number;dispersion:number;gloss:number;distortImage?:boolean;fishEye?:number};
+  glass?:{transparency:number;blur:number;refraction:number;dispersion:number;gloss:number;distortImage?:boolean;fishEye?:number;textOutline?:boolean};
   width:number; height:number; hideDelay:number; openDelay:number; hotkey:string;
   monitor:number; position:number; largeMode:boolean; order:string[]; disabled:string[];
 };

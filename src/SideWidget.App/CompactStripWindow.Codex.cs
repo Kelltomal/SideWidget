@@ -6,6 +6,7 @@ namespace SideWidget.App;
 internal sealed partial class CompactStripWindow
 {
     CodexQuotaIndicator? codexQuota;
+    CodexQuotaIndicator? antigravityQuota;
     string? centeredClock,clockDate;
     public void SetClockLabels(string? clock,string? date)
     {
@@ -19,21 +20,47 @@ internal sealed partial class CompactStripWindow
         codexQuota=quota;RefreshLanguage();
         if(visible)InvalidateRect(Handle,0,false);
     }
+    public void SetAntigravityQuota(AntigravityQuotaIndicator? quota)
+    {
+        var mapped=quota is null?null:new CodexQuotaIndicator(quota.WeeklyRemaining,quota.FiveHourRemaining);
+        if(antigravityQuota==mapped)return;
+        antigravityQuota=mapped;RefreshLanguage();
+        if(visible)InvalidateRect(Handle,0,false);
+    }
     int PaintCodexQuota(nint dc,Native.Rect textBounds,string displayText)
     {
         var measured=textBounds;
         DrawTextW(dc,displayText,displayText.Length,ref measured,0x0020|0x0400); // SINGLELINE | CALCRECT
         var textRight=width/2d+(measured.Right-measured.Left)/2d;
-        if(codexQuota is null)return (int)Math.Ceiling(textRight);
+        if(codexQuota is null&&antigravityQuota is null)return (int)Math.Ceiling(textRight);
         var size=Math.Min(30*scale,height-4*scale);
         var factor=size/30;
-        var cx=Math.Min(textBounds.Right-size/2,textRight+8*scale+size/2);
+        var cursor=textRight+8*scale;
+        var lastRight=(int)Math.Ceiling(textRight);
+        if(codexQuota is not null)
+        {
+            var cx=Math.Min(textBounds.Right-size/2,cursor+size/2);
+            PaintQuotaRing(dc,codexQuota,cx,size,factor,teal:false);
+            lastRight=(int)Math.Ceiling(cx+size/2);
+            cursor=lastRight+6*scale;
+        }
+        if(antigravityQuota is not null)
+        {
+            var cx=Math.Min(textBounds.Right-size/2,cursor+size/2);
+            PaintQuotaRing(dc,antigravityQuota,cx,size,factor,teal:true);
+            lastRight=(int)Math.Ceiling(cx+size/2);
+        }
+        return lastRight;
+    }
+    void PaintQuotaRing(nint dc,CodexQuotaIndicator quota,double cx,double size,double factor,bool teal)
+    {
         var cy=height/2d;
         var oldBrush=SelectObject(dc,GetStockObject(5)); // HOLLOW_BRUSH
         var oldDirection=SetArcDirection(dc,2); // clockwise, matching the existing SVG
+        var normalColor=teal?(light?0x00786F1Eu:0x00C6D16Fu):(light?0x00745D45u:0x00D0C3B6u);
         try
         {
-            foreach(var (radius,remaining) in new[]{(13d,codexQuota.WeeklyRemaining),(9d,codexQuota.FiveHourRemaining)})
+            foreach(var (radius,remaining) in new[]{(13d,quota.WeeklyRemaining),(9d,quota.FiveHourRemaining)})
             {
                 var r=radius*factor;
                 var left=(int)Math.Round(cx-r);var top=(int)Math.Round(cy-r);
@@ -61,9 +88,9 @@ internal sealed partial class CompactStripWindow
                 }
                 Draw(light?0x00D3CEC9u:0x003D3730u,false,true);
                 Draw(remaining is null?(light?0x006E6359u:0x00BAB1A9u):remaining<=15?
-                    (light?0x002A39A9u:0x00C1C8FFu):(light?0x00745D45u:0x00D0C3B6u),remaining is null,remaining is null||remaining>=100);
+                    (light?0x002A39A9u:0x00C1C8FFu):normalColor,remaining is null,remaining is null||remaining>=100);
             }
-            var value=codexQuota.WeeklyText;
+            var value=quota.WeeklyText;
             var pixelSize=(int)Math.Round(value.Length>2?Math.Max(6*scale,8*factor):Math.Max(8*scale,10*factor));
             var valueFont=CreateFontW(-pixelSize,0,0,0,600,0,0,0,1,0,0,4,0,"Medeo Sans");
             var savedFont=valueFont!=0?SelectObject(dc,valueFont):0;
@@ -76,7 +103,6 @@ internal sealed partial class CompactStripWindow
             finally{SetTextColor(dc,savedColor);if(savedFont!=0)SelectObject(dc,savedFont);if(valueFont!=0)DeleteObject(valueFont);}
         }
         finally{SetArcDirection(dc,oldDirection);SelectObject(dc,oldBrush);}
-        return (int)Math.Ceiling(cx+size/2);
     }
     [DllImport("gdi32.dll")] static extern nint CreatePen(int style,int width,uint color);
     [DllImport("gdi32.dll")] static extern nint GetStockObject(int item);

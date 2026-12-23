@@ -14,6 +14,21 @@ const hostAvailability=vi.hoisted(()=>({enabled:false}));
 vi.mock('./ui',async importOriginal=>({...await importOriginal<typeof import('./ui')>(),invoke:vi.fn(),get nativeAvailable(){return hostAvailability.enabled;}}));
 const snapshot:Snapshot={settings:{width:444,height:620,hideDelay:650,openDelay:100,hotkey:'Ctrl+Alt+Space',monitor:0,position:1,largeMode:false,order:[],disabled:[]},calculatorHistory:[{id:'old',expression:'1+1',result:'2',time:'2026-11-05T00:00:00Z'}],colorHistory:[],unitFavorites:[],apps:[],drafts:{diary:''}};
 afterEach(()=>{cleanup();hostAvailability.enabled=false;vi.useRealTimers();vi.restoreAllMocks();vi.resetAllMocks();});
+it('toggles the text outline independently from glass blur and restores it on restart',async()=>{
+ localStorage.clear();HTMLElement.prototype.scrollTo=vi.fn();
+ for(const enabled of [false,true]){
+  render(<App/>);
+  fireEvent.click(screen.getByRole('button',{name:'Настройки'}));
+  const toggle=screen.getByLabelText<HTMLInputElement>('Обводка текста');
+  expect(toggle.checked).toBe(!enabled);
+  await act(async()=>fireEvent.click(toggle));
+  expect(document.documentElement.dataset.textOutline).toBe(String(enabled));
+  const saved=JSON.parse(localStorage.getItem('sidewidget.local.preview')!);
+  expect(saved.settings.glass).toMatchObject({blur:17,textOutline:enabled});
+  cleanup();
+ }
+ localStorage.clear();
+});
 it('switches theme immediately, persists across restart, and keeps unsaved form fields separate',async()=>{
  localStorage.clear();HTMLElement.prototype.scrollTo=vi.fn();render(<App/>);
  fireEvent.click(screen.getByRole('button',{name:'Настройки'}));

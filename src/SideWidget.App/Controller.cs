@@ -15,6 +15,8 @@ sealed partial class Controller
     public AudioSpectrumService Spectrum=>desktopState.Spectrum;
     public CodexQuotaIndicator? ReadCompactCodexQuota()=>!Settings.ShowCodexLimits||!desktopState.CodexPresence.IsRunning?null:
         CodexQuotaIndicator.Create(true,true,desktopState.Codex.Limits,DateTimeOffset.UtcNow);
+    public AntigravityQuotaIndicator? ReadCompactAntigravityQuota()=>!Settings.ShowCodexLimits?null:
+        AntigravityQuotaIndicator.Create(true,desktopState.AntigravityPresence.IsRunning,desktopState.Antigravity.Get());
     public Action VisualizerChanged {get;set;}=()=>{};
     readonly HashSet<string> allowedSearch=new(StringComparer.OrdinalIgnoreCase);
     readonly HashSet<string> seen=new();readonly Queue<string> recent=new();int running;
@@ -60,6 +62,18 @@ sealed partial class Controller
                 case "sites.get" or "sites.save" or "sites.delete" or "sites.check":return await HandleWebsites(c);
                 case "calendar.get" or "calendar.save" or "calendar.delete":return HandleCalendar(c);
                 case "codex.get" or "codex.refresh" or "codex.arm" or "codex.cancel":return await HandleCodex(c);
+                case "antigravity.get":return desktopState.Antigravity.Get();
+                case "antigravity.refresh":return await desktopState.Antigravity.RefreshAsync();
+                case "antigravity.file":
+                    var agPath=p.TryGetProperty("path",out var agPathNode)&&agPathNode.ValueKind!=JsonValueKind.Null?Text("path",AntigravityLimitsParser.MaxPathLength):null;
+                    return desktopState.Antigravity.SetStatusFilePath(agPath);
+                case "antigravity.save":
+                    return desktopState.Antigravity.SaveManual(
+                        ReadOptionalDouble(p,"weeklyPercent"),
+                        ReadOptionalText(p,"weeklyResetsAt",64),
+                        ReadOptionalDouble(p,"fiveHourPercent"),
+                        ReadOptionalText(p,"fiveHourResetsAt",64));
+                case "antigravity.clear":return desktopState.Antigravity.ClearManual();
                 case "bridge.ready":Ready=true;return Snapshot();case "state.get":return Snapshot();
                 case "startup.get":return LiteInstallation.Startup().Get();
                 case "app.share":return await ShareApplication();
@@ -312,6 +326,20 @@ sealed partial class Controller
         try{return await run(cancellation.Token);}
         catch(OperationCanceledException) when (cancellation.IsCancellationRequested){throw new CommandFault("cancelled","Запрос отменён.");}
         finally{if(speechRequest==cancellation)speechRequest=null;}
+    }
+    static double? ReadOptionalDouble(JsonElement parameters,string key)
+    {
+        if(!parameters.TryGetProperty(key,out var node)||node.ValueKind==JsonValueKind.Null)return null;
+        if(node.ValueKind!=JsonValueKind.Number||!node.TryGetDouble(out var value))
+            throw new CommandFault("schema","Проверьте поле «"+key+"»");
+        return value;
+    }
+    static string? ReadOptionalText(JsonElement parameters,string key,int limit)
+    {
+        if(!parameters.TryGetProperty(key,out var node)||node.ValueKind==JsonValueKind.Null)return null;
+        if(node.ValueKind!=JsonValueKind.String||node.GetString()!.Length>limit)
+            throw new CommandFault("schema","Проверьте поле «"+key+"»");
+        return node.GetString();
     }
     static DesktopCleanup.CommandRule[] ReadDesktopRules(JsonElement values)
     {

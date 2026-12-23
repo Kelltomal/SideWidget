@@ -179,15 +179,18 @@ public static partial class DistributionArchive
             !options.TryGetProperty("frameworks", out var frameworks) || frameworks.ValueKind != JsonValueKind.Array)
             throw new InvalidDataException("Для Lite нужны общие .NET и ASP.NET Core 10.");
 
-        var expected = new HashSet<string>(StringComparer.Ordinal) { "Microsoft.NETCore.App", "Microsoft.AspNetCore.App" };
+        var required = new HashSet<string>(StringComparer.Ordinal) { "Microsoft.NETCore.App", "Microsoft.AspNetCore.App" };
+        var allowed = new HashSet<string>(StringComparer.Ordinal) { "Microsoft.NETCore.App", "Microsoft.AspNetCore.App", "Microsoft.WindowsDesktop.App" };
         foreach (var framework in frameworks.EnumerateArray())
             if (framework.ValueKind != JsonValueKind.Object ||
                 !framework.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String ||
-                !expected.Remove(name.GetString()!) ||
+                !allowed.Remove(name.GetString()!) ||
                 !framework.TryGetProperty("version", out var version) || version.ValueKind != JsonValueKind.String ||
                 !Version.TryParse(version.GetString(), out var parsed) || parsed.Major != 10 || parsed.Minor != 0)
                 throw new InvalidDataException("Для Lite нужны общие .NET и ASP.NET Core 10.");
-        if (expected.Count != 0) throw new InvalidDataException("Для Lite нужны общие .NET и ASP.NET Core 10.");
+            else
+                required.Remove(name.GetString()!);
+        if (required.Count != 0) throw new InvalidDataException("Для Lite нужны общие .NET и ASP.NET Core 10.");
     }
     static bool IsDistributionFile(string path)
     {

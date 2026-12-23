@@ -64,12 +64,12 @@ internal sealed class RefractedBackdrop : IDisposable
         source = new BackdropThumbnailSource();
     }
 
-    public void Render(int x,int y,int panelWidth,int panelHeight,GlassAppearance appearance,float scale = 1,bool drawPanel = true)
+    public void Render(uint panelBrowserProcessId, int x,int y,int panelWidth,int panelHeight,GlassAppearance appearance,float scale = 1,bool drawPanel = true)
     {
         if(disposed||panelWidth<=0||panelHeight<=0)return;
         var captureWidth = panelWidth + Padding * 2;
         var captureHeight = panelHeight + Padding * 2;
-        var changed = source.Update(hwnd, x - Padding, y - Padding, captureWidth, captureHeight);
+        var changed = source.Update(hwnd, panelBrowserProcessId, x - Padding, y - Padding, captureWidth, captureHeight);
         if (changed) UpdateClip(panelWidth, panelHeight);
         if (clip is null)
         {
