@@ -57,11 +57,13 @@ try {
     $hostFxr = Latest-Framework (Join-Path $sdk 'host/fxr')
     $netCore = Latest-Framework (Join-Path $sdk 'shared/Microsoft.NETCore.App')
     $aspNet = Latest-Framework (Join-Path $sdk 'shared/Microsoft.AspNetCore.App')
+    $windowsDesktop = Latest-Framework (Join-Path $sdk 'shared/Microsoft.WindowsDesktop.App')
     if (!$hostFxr -or !$netCore -or !$aspNet) { throw 'The local SDK must contain .NET and ASP.NET Core 10 x64.' }
     $netFiles = @(
         Get-Payload $hostFxr.FullName "host/fxr/$($hostFxr.Name)/"
         Get-Payload $netCore.FullName "shared/Microsoft.NETCore.App/$($netCore.Name)/"
         Get-Payload $aspNet.FullName "shared/Microsoft.AspNetCore.App/$($aspNet.Name)/"
+        if ($windowsDesktop) { Get-Payload $windowsDesktop.FullName "shared/Microsoft.WindowsDesktop.App/$($windowsDesktop.Name)/" }
         Get-ChildItem -LiteralPath $sdk -File -Filter '*.txt' | ForEach-Object {
             @{ Source = $_.FullName; Path = $_.Name }
         }
